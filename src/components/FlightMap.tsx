@@ -3,6 +3,8 @@ import maplibregl from 'maplibre-gl';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cloud,
   Compass,
   Crosshair,
@@ -16,7 +18,9 @@ import {
   PlusCircle,
   Radio,
   ShieldAlert,
-  Square,
+  ShieldCheck,
+  Star,
+  WifiOff,
   Wind,
   X,
 } from 'lucide-react';
@@ -30,7 +34,7 @@ import {
   isLandingSpotSuitableForCraft,
   type PitStop,
 } from '../lib/flightRouter';
-import { trueToMagneticDeg } from '../lib/liveFeeds';
+import { trueToMagneticDeg, type FeedVerificationStatus } from '../lib/liveFeeds';
 import { getAircraftSvg } from '../utils/aircraftIcons';
 import { escapeHtml } from '../utils/sanitize';
 import type { FlightMode } from './DashCluster';
@@ -93,6 +97,15 @@ interface FlightMapProps {
   liveAirspaceGeoJson: GeoJSON.FeatureCollection | null;
   liveTfrGeoJson: GeoJSON.FeatureCollection | null;
   offlineCacheLabel: string | null;
+  isOffline: boolean;
+  feedStatus: FeedVerificationStatus;
+  feedStatusNote: string;
+  personalLzCount: number;
+  boardCollapsed: boolean;
+  plannedMiles: number;
+  legendOpen: boolean;
+  pitstopSheetOpen: boolean;
+  reportSheetOpen: boolean;
   mapToast: MapToastAlert | null;
   onDismissToast: () => void;
   onMapClickSetDestination: (lat: number, lon: number) => void;
@@ -108,6 +121,12 @@ interface FlightMapProps {
   onEmergencyDivert: () => void;
   onCancelDivert: () => void;
   onEndTrip: () => void;
+  onOpenPersonalLzs: () => void;
+  onOpenPreflight: () => void;
+  onToggleBoardCollapsed: () => void;
+  onSetLegendOpen: (open: boolean) => void;
+  onSetPitstopSheetOpen: (open: boolean) => void;
+  onSetReportSheetOpen: (open: boolean) => void;
 }
 
 const OWN_LAYER_PREFIXES = [
@@ -246,6 +265,15 @@ export function FlightMap({
   liveAirspaceGeoJson,
   liveTfrGeoJson,
   offlineCacheLabel,
+  isOffline,
+  feedStatus,
+  feedStatusNote,
+  personalLzCount,
+  boardCollapsed,
+  plannedMiles,
+  legendOpen,
+  pitstopSheetOpen,
+  reportSheetOpen,
   mapToast,
   onDismissToast,
   onMapClickSetDestination,
@@ -261,6 +289,12 @@ export function FlightMap({
   onEmergencyDivert,
   onCancelDivert,
   onEndTrip,
+  onOpenPersonalLzs,
+  onOpenPreflight,
+  onToggleBoardCollapsed,
+  onSetLegendOpen,
+  onSetPitstopSheetOpen,
+  onSetReportSheetOpen,
 }: FlightMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -298,13 +332,12 @@ export function FlightMap({
 
   const [isFollowing, setIsFollowing] = useState(true);
   const [trackUp, setTrackUp] = useState(false);
-  const [legendOpen, setLegendOpen] = useState(false);
-  const [reportSheetOpen, setReportSheetOpen] = useState(false);
-  const [pitstopSheetOpen, setPitstopSheetOpen] = useState(false);
   const [pitstopFilter, setPitstopFilter] = useState<'all' | 'fuel' | 'craft'>('all');
+  const [feedBannerExpanded, setFeedBannerExpanded] = useState(false);
   const [styleVersion, setStyleVersion] = useState(0);
 
   const isNightHc = theme === 'night' && nightHighContrast;
+  void onEndTrip;
 
   flightModeRef.current = flightMode;
   aircraftRef.current = aircraft;
@@ -346,13 +379,13 @@ export function FlightMap({
           center: [position[1], position[0]],
           zoom: targetZoom,
           bearing: headingDeg,
-          padding: { top: 125, bottom: 0, left: 0, right: 0 },
+          padding: { top: 72, bottom: 68, left: 0, right: 0 },
           duration: 700,
         });
       }
     } else {
       setTrackUp(false);
-      setPitstopSheetOpen(false);
+      onSetPitstopSheetOpen(false);
       if (prevMode === 'travel' && map) {
         initialZoomAnimUntilRef.current = Date.now() + 550;
         map.easeTo({
@@ -1179,7 +1212,7 @@ export function FlightMap({
     // Follow-cam without overriding pilot's zoom level
     if (isFollowing && Date.now() >= initialZoomAnimUntilRef.current) {
       const padding = trackUp
-        ? { top: 125, bottom: 0, left: 0, right: 0 }
+        ? { top: 72, bottom: 68, left: 0, right: 0 }
         : { top: 0, bottom: 0, left: 0, right: 0 };
 
       if (isSimulating) {
@@ -1217,7 +1250,7 @@ export function FlightMap({
       center: [position[1], position[0]],
       bearing: trackUp ? headingDeg : 0,
       padding: trackUp
-        ? { top: 125, bottom: 0, left: 0, right: 0 }
+        ? { top: 72, bottom: 68, left: 0, right: 0 }
         : { top: 0, bottom: 0, left: 0, right: 0 },
       duration: 450,
     });
@@ -1225,7 +1258,7 @@ export function FlightMap({
 
   const handleQuickReport = (type: PilotReportType) => {
     onSubmitPilotReport(type);
-    setReportSheetOpen(false);
+    onSetReportSheetOpen(false);
   };
 
   return (
@@ -1307,100 +1340,97 @@ export function FlightMap({
         </div>
       )}
 
-      {/* Next-Turn Guidance Pill in Travel Mode (hidden while 5s toast is shown) */}
-      {flightMode === 'travel' && !mapToast && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[#0b1220]/95 text-[#f8fafc] border-2 border-[var(--runway-yellow)] shadow-xl max-w-[92%]">
-          <span className="flex items-center gap-1 font-mono text-xs font-bold text-[var(--runway-yellow)] shrink-0">
-            <Navigation
-              className="w-3.5 h-3.5"
-              style={{ transform: `rotate(${headingDeg}deg)` }}
-            />
-            {degreesToCardinal(headingDisplayDeg)} {headingDisplayDeg.toString().padStart(3, '0')}°{' '}
-            {useMagneticHeading ? 'MAG' : 'TRUE'}
-          </span>
-          <span className="text-xs font-display font-bold tracking-wide uppercase truncate">
-            {nextCueLabel}
-          </span>
-          <span className="font-mono text-xs text-[#4ade80] font-bold shrink-0">
-            {distanceToDestMi} MI
-          </span>
+      {/* Top-Center Floating Stack: TFR Warning + Route Guidance + Sim Badge (clamped clear of zoom buttons) */}
+      {!mapToast && (
+        <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1 w-[calc(100%-86px)] max-w-md">
+          {/* Collapsible Floating TFR / Offline Warning Pill */}
+          {(isOffline || feedStatus !== 'VERIFIED_LIVE') && (
+            <button
+              type="button"
+              onClick={() => setFeedBannerExpanded((v) => !v)}
+              aria-expanded={feedBannerExpanded}
+              className={`pointer-events-auto max-w-full text-left px-2.5 py-0.5 rounded-full border text-[9px] sm:text-[10px] font-mono shadow-lg cursor-pointer backdrop-blur-md ${
+                isOffline
+                  ? 'bg-[#b91c1c]/95 text-white border-white/30'
+                  : 'bg-[#0b1220]/88 text-[var(--runway-yellow)] border-[var(--runway-yellow)]/55'
+              }`}
+            >
+              <div className="flex items-center justify-center gap-1 min-w-0">
+                {isOffline ? (
+                  <WifiOff className="w-3 h-3 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                )}
+                <span className="font-bold truncate">
+                  {isOffline
+                    ? `OFFLINE (${offlineCacheLabel ?? 'NO CACHE'}) — CHECK NOTAMS`
+                    : 'TFR UNVERIFIED — CHECK FAA NOTAMS'}
+                </span>
+                <ChevronDown
+                  className={`w-3 h-3 shrink-0 transition-transform ${feedBannerExpanded ? 'rotate-180' : ''}`}
+                />
+              </div>
+              {feedBannerExpanded && (
+                <div className="mt-1 pt-1 border-t border-white/20 text-[10px] opacity-95 leading-snug text-center whitespace-normal">
+                  {feedStatusNote}
+                </div>
+              )}
+            </button>
+          )}
+
+          {/* Next-Turn Guidance Pill (Travel Mode) OR Planning Tap Hint */}
+          {flightMode === 'travel' ? (
+            <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-[#0b1220]/92 text-[#f8fafc] border-2 border-[var(--runway-yellow)] shadow-xl max-w-full backdrop-blur-md">
+              <span className="flex items-center gap-1 font-mono text-[10px] sm:text-xs font-bold text-[var(--runway-yellow)] shrink-0">
+                <Navigation
+                  className="w-3 h-3 sm:w-3.5 sm:h-3.5"
+                  style={{ transform: `rotate(${headingDeg}deg)` }}
+                />
+                {degreesToCardinal(headingDisplayDeg)} {headingDisplayDeg.toString().padStart(3, '0')}°{' '}
+                {useMagneticHeading ? 'MAG' : 'TRUE'}
+              </span>
+              <span className="text-[10px] sm:text-xs font-display font-bold tracking-wide uppercase truncate">
+                {nextCueLabel}
+              </span>
+              <span className="font-mono text-[10px] sm:text-xs text-[#4ade80] font-bold shrink-0">
+                {distanceToDestMi} MI
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b1220]/85 text-[#f8fafc] border border-[var(--runway-yellow)]/75 text-[10px] sm:text-[11px] font-mono shadow max-w-full backdrop-blur-md">
+              <MapPin className="w-3 h-3 text-[var(--runway-yellow)] shrink-0" />
+              <span className="truncate">
+                {autoSnapLanding
+                  ? `Tap map: snaps safest FREE LZ (${aircraft.name.split('(')[0].trim()})`
+                  : 'Tap map or drag DEST pin to set route'}
+              </span>
+            </div>
+          )}
+
+          {/* Sim & Offline Watermark Badges */}
+          {isSimulating && (
+            <div className="px-2.5 py-0.5 rounded-full bg-[#0b1220]/88 text-[var(--runway-yellow)] border border-[var(--runway-yellow)]/70 text-[9px] sm:text-[10px] font-mono font-bold shadow max-w-full truncate">
+              TEST FLIGHT SIM — NO SIGNALS TRANSMITTED
+            </div>
+          )}
+          {offlineCacheLabel && !isSimulating && (
+            <div className="px-2 py-0.5 rounded-full bg-[#0b1220]/85 text-[#4ade80] border border-[#4ade80]/60 text-[9px] font-mono font-bold shadow">
+              OFFLINE SAVED ({offlineCacheLabel})
+            </div>
+          )}
         </div>
       )}
 
-      {/* Test Flight Local Simulation & Offline Cache Watermark Badges */}
-      <div className="absolute top-14 left-2.5 z-10 pointer-events-none flex flex-col gap-1 items-start">
-        {isSimulating && (
-          <div className="px-2.5 py-1 rounded-lg bg-[#0b1220]/92 text-[var(--runway-yellow)] border border-[var(--runway-yellow)] text-[10px] font-mono font-bold shadow">
-            TEST FLIGHT SIM — NO SIGNALS TRANSMITTED
-          </div>
-        )}
-        {offlineCacheLabel && (
-          <div className="px-2.5 py-0.5 rounded-lg bg-[#0b1220]/90 text-[#4ade80] border border-[#4ade80]/70 text-[10px] font-mono font-bold shadow">
-            OFFLINE CORRIDOR SAVED ({offlineCacheLabel})
-          </div>
-        )}
-      </div>
-
-      {/* Top-Left Planning Mode Hint Pill */}
-      {flightMode === 'planning' && !mapToast && (
-        <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0b1220]/90 text-[#f8fafc] border border-[var(--runway-yellow)]/80 text-[11px] font-mono shadow max-w-[calc(100%-54px)]">
-          <MapPin className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
-          <span>
-            {autoSnapLanding
-              ? `Tap map: snaps to safest FREE LZ for ${aircraft.name.split('(')[0].trim()}`
-              : 'Tap map or drag DEST pin to set exact route'}
-          </span>
-        </div>
-      )}
-
-      {/* Top-Right Compact Map Orientation & Re-Center Pills */}
-      <div className="absolute top-24 right-2.5 z-10 flex flex-col gap-1.5 items-end">
-        <button
-          onClick={() => setTrackUp((t) => !t)}
-          title="Switch between Track-Up cockpit view and North-Up chart view"
-          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[11px] font-bold uppercase shadow cursor-pointer ${
-            trackUp
-              ? 'bg-[var(--tower-teal)] text-white'
-              : 'bg-[var(--bg-panel)] text-[var(--text-primary)]'
-          }`}
-        >
-          <Compass className="w-3.5 h-3.5" />
-          {trackUp ? 'TRACK-UP' : 'NORTH-UP'}
-        </button>
-
-        <button
-          onClick={onToggleSatelliteMap}
-          title="Switch between Vector Chart and Esri Satellite Imagery (ideal for visual field inspection)"
-          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[11px] font-bold uppercase shadow cursor-pointer ${
-            satelliteMap
-              ? 'bg-[var(--radar-green)] text-white'
-              : 'bg-[var(--bg-panel)] text-[var(--text-primary)]'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          {satelliteMap ? 'SATELLITE' : 'CHART'}
-        </button>
-
-        {!isFollowing && (
-          <button
-            onClick={handleRecenter}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-[11px] font-bold uppercase shadow-lg cursor-pointer animate-pulse"
-          >
-            <Crosshair className="w-3.5 h-3.5" />
-            RE-CENTER
-          </button>
-        )}
-      </div>
-
-      {/* Bottom-Left Collapsible Map Legend */}
-      <div className="absolute bottom-3 left-3 z-10">
+      {/* Upper-Left Compact Legend Trigger (sits cleanly above Left HUD Cubes — never hits bottom bar) */}
+      <div className="absolute top-[84px] left-2 z-20">
         {!legendOpen ? (
           <button
-            onClick={() => setLegendOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-panel)]/95 text-[var(--text-primary)] font-display text-xs font-bold uppercase shadow-lg cursor-pointer hover:bg-[var(--runway-yellow)] hover:text-[#111317]"
+            onClick={() => onSetLegendOpen(true)}
+            title="Map bubbles & symbol key"
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-panel)]/92 text-[var(--text-primary)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer hover:bg-[var(--runway-yellow)] hover:text-[#111317] backdrop-blur-sm"
           >
             <Info className="w-3.5 h-3.5" />
-            LEGEND
+            <span>KEY</span>
           </button>
         ) : (
           <div className="enamel-plate rounded-xl p-3 w-[min(19rem,calc(100vw-2.5rem))] shadow-2xl space-y-2 text-xs">
@@ -1409,7 +1439,7 @@ export function FlightMap({
                 MAP BUBBLES &amp; SYMBOLS
               </span>
               <button
-                onClick={() => setLegendOpen(false)}
+                onClick={() => onSetLegendOpen(false)}
                 className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
                 aria-label="Close legend"
               >
@@ -1471,8 +1501,48 @@ export function FlightMap({
         )}
       </div>
 
-      {/* Bottom-Right In-Flight Pitstop Finder (above Report) + 1-Tap Pilot Report FAB */}
-      <div className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2">
+      {/* Upper-Right Compact Map Orientation, Satellite, & Re-Center Pills (under MapLibre Zoom, above Right HUD Cubes) */}
+      <div className="absolute top-[84px] right-2 z-20 flex flex-col gap-1.5 items-end">
+        <button
+          onClick={() => setTrackUp((t) => !t)}
+          title="Switch between Track-Up cockpit view and North-Up chart view"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            trackUp
+              ? 'bg-[var(--tower-teal)] text-white'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)]'
+          }`}
+        >
+          <Compass className="w-3.5 h-3.5" />
+          {trackUp ? 'TRACK-UP' : 'NORTH-UP'}
+        </button>
+
+        <button
+          onClick={onToggleSatelliteMap}
+          title="Switch between Vector Chart and Esri Satellite Imagery (ideal for visual field inspection)"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            satelliteMap
+              ? 'bg-[var(--radar-green)] text-white'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          {satelliteMap ? 'SATELLITE' : 'CHART'}
+        </button>
+
+        {!isFollowing && (
+          <button
+            onClick={handleRecenter}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-lg cursor-pointer animate-pulse"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            RE-CENTER
+          </button>
+        )}
+      </div>
+
+      {/* Slide-Up Popover Sheets (Pitstops & Pilot Report) anchored cleanly above the Bottom Cockpit Dock */}
+      {(pitstopSheetOpen || reportSheetOpen) && (
+        <div className="absolute bottom-[58px] left-1/2 -translate-x-1/2 z-30 flex flex-col items-center max-w-[calc(100%-16px)]">
         {flightMode === 'travel' && pitstopSheetOpen && (
           <div className="enamel-plate rounded-2xl p-2.5 w-80 max-w-[90vw] shadow-2xl space-y-2">
             <div className="flex items-center justify-between border-b border-[var(--border-bezel)]/40 pb-1">
@@ -1486,7 +1556,7 @@ export function FlightMap({
                 </div>
               </div>
               <button
-                onClick={() => setPitstopSheetOpen(false)}
+                onClick={() => onSetPitstopSheetOpen(false)}
                 className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
                 aria-label="Close pitstop list"
               >
@@ -1597,7 +1667,7 @@ export function FlightMap({
                         disabled={alreadyStop || isCurrentDest}
                         onClick={() => {
                           onAddInFlightPitStop(item.stop);
-                          setPitstopSheetOpen(false);
+                          onSetPitstopSheetOpen(false);
                         }}
                         className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-[11px] font-bold uppercase cursor-pointer hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
@@ -1607,7 +1677,7 @@ export function FlightMap({
                         type="button"
                         onClick={() => {
                           onGoDirectToPitStop(item.stop);
-                          setPitstopSheetOpen(false);
+                          onSetPitstopSheetOpen(false);
                         }}
                         className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-[11px] font-bold uppercase cursor-pointer hover:brightness-110"
                       >
@@ -1628,7 +1698,7 @@ export function FlightMap({
                 DROP PILOT REPORT PIN
               </span>
               <button
-                onClick={() => setReportSheetOpen(false)}
+                onClick={() => onSetReportSheetOpen(false)}
                 className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
                 aria-label="Close report picker"
               >
@@ -1676,86 +1746,147 @@ export function FlightMap({
             </div>
           </div>
         )}
-
-        {flightMode === 'travel' && (
-          <button
-            onClick={() => {
-              setReportSheetOpen(false);
-              setPitstopSheetOpen((v) => !v);
-            }}
-            title="Find nearby landing spots & fuel sorted by range — non-emergency stop"
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-full border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-xs font-bold uppercase tracking-wider shadow-xl cursor-pointer hover:brightness-110"
-          >
-            <Fuel className="w-4 h-4" />
-            PITSTOP
-          </button>
-        )}
-
-        <button
-          onClick={() => {
-            setPitstopSheetOpen(false);
-            setReportSheetOpen((v) => !v);
-          }}
-          className="flex items-center gap-1.5 px-3.5 py-2 rounded-full border-2 border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-xs font-bold uppercase tracking-wider shadow-xl cursor-pointer hover:brightness-105"
-        >
-          <PlusCircle className="w-4 h-4" />
-          REPORT
-        </button>
-      </div>
-
-      {/* Bottom-Center Quick Action Bar while in Travel Mode */}
-      {flightMode === 'travel' && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 bg-[#0b1220]/95 px-2.5 py-1.5 rounded-full border-2 border-[var(--runway-yellow)] shadow-2xl">
-          <button
-            onClick={onToggleSimulate}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-full font-display text-xs font-bold uppercase cursor-pointer ${
-              isSimulating
-                ? 'bg-[var(--runway-yellow)] text-[#111317]'
-                : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            <Play className="w-3 h-3 fill-current" />
-            {isSimulating ? 'PAUSE' : 'SIM'}
-          </button>
-
-          {isSimulating && (
-            <button
-              onClick={onCycleSimSpeed}
-              title="Change simulator playback speed"
-              className="px-2 py-1 rounded-full bg-white/15 hover:bg-white/25 text-[var(--runway-yellow)] font-mono text-[11px] font-bold cursor-pointer"
-            >
-              {simSpeedMultiplier}x
-            </button>
-          )}
-
-          {divertTarget ? (
-            <button
-              onClick={onCancelDivert}
-              title="Resume your original planned route"
-              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f59e0b] text-[#111317] font-display text-xs font-bold uppercase cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              RESUME ROUTE
-            </button>
-          ) : (
-            <button
-              onClick={onEmergencyDivert}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--aviation-red)] text-white font-display text-xs font-bold uppercase cursor-pointer"
-            >
-              <Radio className="w-3.5 h-3.5" />
-              DIVERT
-            </button>
-          )}
-
-          <button
-            onClick={onEndTrip}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-white font-display text-xs font-bold uppercase cursor-pointer"
-          >
-            <Square className="w-3 h-3 fill-current" />
-            END
-          </button>
         </div>
       )}
+
+      {/* Unified Floating Bottom Cockpit Dock (Single Row — Zero Collisions!) */}
+      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-12px)]">
+        <div className="flex items-center gap-1 sm:gap-1.5 bg-[#0b1220]/94 px-1.5 sm:px-2 py-1.5 rounded-2xl border border-white/25 shadow-2xl backdrop-blur-md overflow-x-auto no-scrollbar">
+          {flightMode === 'travel' ? (
+            <>
+              <button
+                onClick={onToggleSimulate}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                  isSimulating
+                    ? 'bg-[var(--runway-yellow)] text-[#111317]'
+                    : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+              >
+                <Play className="w-3 h-3 fill-current shrink-0" />
+                {isSimulating ? 'PAUSE' : 'SIM'}
+              </button>
+
+              {isSimulating && (
+                <button
+                  onClick={onCycleSimSpeed}
+                  title="Change simulator playback speed"
+                  className="px-2 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[var(--runway-yellow)] font-mono text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {simSpeedMultiplier}x
+                </button>
+              )}
+
+              {divertTarget ? (
+                <button
+                  onClick={onCancelDivert}
+                  title="Resume your original planned route"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#f59e0b] text-[#111317] font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                  RESUME
+                </button>
+              ) : (
+                <button
+                  onClick={onEmergencyDivert}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--aviation-red)] text-white font-display text-[11px] font-bold uppercase cursor-pointer hover:brightness-110 whitespace-nowrap shrink-0"
+                >
+                  <Radio className="w-3.5 h-3.5 shrink-0" />
+                  DIVERT
+                </button>
+              )}
+
+              <button
+                onClick={onOpenPersonalLzs}
+                title="Open your private local Personal Saved LZs"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Star className="w-3 h-3 text-[#c084fc] fill-[#c084fc] shrink-0" />
+                <span>LZs{personalLzCount > 0 ? ` (${personalLzCount})` : ''}</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  onSetReportSheetOpen(false);
+                  onSetPitstopSheetOpen(!pitstopSheetOpen);
+                }}
+                title="Find nearby landing spots & fuel sorted by range — non-emergency stop"
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                  pitstopSheetOpen
+                    ? 'bg-[var(--tower-teal)] text-white ring-1 ring-[#38bdf8]'
+                    : 'bg-white/12 hover:bg-[var(--tower-teal)] text-white'
+                }`}
+              >
+                <Fuel className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                PITSTOP
+              </button>
+
+              <button
+                onClick={() => {
+                  onSetPitstopSheetOpen(false);
+                  onSetReportSheetOpen(!reportSheetOpen);
+                }}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                  reportSheetOpen
+                    ? 'bg-[var(--runway-yellow)] text-[#111317]'
+                    : 'bg-white/12 hover:bg-[var(--runway-yellow)] hover:text-[#111317] text-white'
+                }`}
+              >
+                <PlusCircle className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
+                REPORT
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onToggleBoardCollapsed}
+                className="lg:hidden flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {boardCollapsed ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+                )}
+                <span>BOARD · {plannedMiles} MI</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenPreflight}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--radar-green)] text-white font-display text-[11px] font-bold uppercase cursor-pointer hover:brightness-110 whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>PREFLIGHT &amp; GO</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenPersonalLzs}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Star className="w-3 h-3 text-[#c084fc] fill-[#c084fc] shrink-0" />
+                <span>LZs{personalLzCount > 0 ? ` (${personalLzCount})` : ''}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onSetPitstopSheetOpen(false);
+                  onSetReportSheetOpen(!reportSheetOpen);
+                }}
+                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                  reportSheetOpen
+                    ? 'bg-[var(--runway-yellow)] text-[#111317]'
+                    : 'bg-white/12 hover:bg-[var(--runway-yellow)] hover:text-[#111317] text-white'
+                }`}
+              >
+                <PlusCircle className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
+                REPORT
+              </button>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

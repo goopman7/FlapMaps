@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Download,
   Fuel,
   MapPin,
@@ -22,6 +21,7 @@ import {
   type TelemetryState,
   type WindowMode,
 } from './components/DashCluster';
+import { HudCubesOverlay } from './components/HudCubesOverlay';
 import { EmergencyDivertModal } from './components/EmergencyDivertModal';
 import {
   FlightMap,
@@ -138,6 +138,11 @@ export default function App() {
   const [boardCollapsed, setBoardCollapsed] = useState(
     () => typeof window !== 'undefined' && window.innerWidth < 1024
   );
+  const [hudVisible, setHudVisible] = useState(true);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [pitstopSheetOpen, setPitstopSheetOpen] = useState(false);
+  const [reportSheetOpen, setReportSheetOpen] = useState(false);
   const [proLayer, setProLayer] = useState(false);
 
   // Persisted QoL & Safety Settings
@@ -405,44 +410,29 @@ export default function App() {
     localStorage.setItem('flapmaps_backcountry_lzs', includeBackcountryLzs ? '1' : '0');
   }, [includeBackcountryLzs]);
 
-  // Android Hardware / Gesture Back-Button Guard: closes any open modal instead of exiting FlapMaps!
-  const anyModalOpen =
-    showHangar ||
-    showPreflight ||
-    showGuide ||
-    showEmergencyModal ||
-    showSupportModal ||
-    showPersonalLzModal ||
-    Boolean(reportingPin) ||
-    Boolean(fuelCalPrompt);
+  // Full Phone Hardware / Gesture Back-Button Navigation Guard:
+  // Steps cleanly back through modals -> map sheets/menus -> mobile drawer -> travel mode -> main map,
+  // and NEVER accidentally closes FlapMaps on a phone back swipe or tap!
+  const backHandlerRef = useRef<() => void>(() => {});
+  const lastRootBackToastMsRef = useRef<number>(0);
 
-  const modalHistoryPushedRef = useRef(false);
   useEffect(() => {
-    if (anyModalOpen && !modalHistoryPushedRef.current) {
-      window.history.pushState({ flapmapsModal: true }, '');
-      modalHistoryPushedRef.current = true;
-    } else if (!anyModalOpen && modalHistoryPushedRef.current) {
-      modalHistoryPushedRef.current = false;
+    if (typeof window === 'undefined') return;
+    const state = window.history.state as { flapmapsGuard?: boolean } | null;
+    if (!state?.flapmapsGuard) {
+      window.history.replaceState({ flapmapsBase: true }, '');
+      window.history.pushState({ flapmapsGuard: true }, '');
     }
-  }, [anyModalOpen]);
 
-  useEffect(() => {
     const onPopState = () => {
-      if (anyModalOpen) {
-        modalHistoryPushedRef.current = false;
-        setShowHangar(false);
-        setShowPreflight(false);
-        setShowGuide(false);
-        setShowEmergencyModal(false);
-        setShowSupportModal(false);
-        setShowPersonalLzModal(false);
-        setReportingPin(null);
-        setFuelCalPrompt(null);
-      }
+      // Immediately re-arm the history guard so Back never exits the app
+      window.history.pushState({ flapmapsGuard: true }, '');
+      backHandlerRef.current();
     };
+
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [anyModalOpen]);
+  }, []);
 
   // Keep device screen awake while actively flying in Travel Mode
   useEffect(() => {
@@ -1115,7 +1105,16 @@ export default function App() {
     distanceToDestMi,
     etaMinutes,
     nextPitStopCode: nearestSafeForCraft.stop.code,
+    nextPitStopName: nearestSafeForCraft.stop.name,
     nextPitStopDistMi: Math.round(nearestSafeForCraft.distanceMiles),
+    nextPitStopFeeLabel:
+      nearestSafeForCraft.stop.dataSource === 'personal_lz'
+        ? 'PERSONAL LZ'
+        : nearestSafeForCraft.stop.dataSource === 'backcountry_public'
+        ? 'BACKCOUNTRY'
+        : nearestSafeForCraft.stop.isFreeLanding
+        ? 'FREE FIELD'
+        : 'FBO FIELD',
     dataFreshness,
     feedStatus,
     feedStatusNote,
@@ -1772,7 +1771,7 @@ export default function App() {
             lat: position[0],
             lon: position[1],
             aircraft_name: aircraft.name,
-            app_version: 'v9',
+            app_version: 'v10',
           });
         } catch {
           // Table may not be initialized yet
@@ -1847,8 +1846,78 @@ export default function App() {
 
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
+  // Keep back-button handler synced with the latest UI layer stack (no stale closures)
+  backHandlerRef.current = () => {
+    // 1. Close any open modal dialog first
+    if (
+      showHangar ||
+      showPreflight ||
+      showGuide ||
+      showEmergencyModal ||
+      showSupportModal ||
+      showPersonalLzModal ||
+      Boolean(reportingPin) ||
+      Boolean(fuelCalPrompt)
+    ) {
+      setShowHangar(false);
+      setShowPreflight(false);
+      setShowGuide(false);
+      setShowEmergencyModal(false);
+      setShowSupportModal(false);
+      setShowPersonalLzModal(false);
+      setReportingPin(null);
+      setFuelCalPrompt(null);
+      return;
+    }
+
+    // 2. Close any open floating menu, map sheet, or legend
+    if (toolsOpen || pitstopSheetOpen || reportSheetOpen || legendOpen) {
+      setToolsOpen(false);
+      setPitstopSheetOpen(false);
+      setReportSheetOpen(false);
+      setLegendOpen(false);
+      return;
+    }
+
+    // 3. Collapse the mobile Departure Board drawer back to the map
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 1024;
+    if (showSideBoard && !boardCollapsed && isNarrow) {
+      setBoardCollapsed(true);
+      return;
+    }
+
+    // 4. Exit Travel Mode / Test Flight Sim back to the Planning Map (previous page)
+    if (flightMode === 'travel') {
+      handleEndTrip();
+      return;
+    }
+
+    // 5. Return from PIP mode back to Full mode
+    if (windowMode === 'pip') {
+      setWindowMode('full');
+      return;
+    }
+
+    // 6. Already on the main map: stay safely inside FlapMaps (don't exit on stray edge swipe)
+    const now = Date.now();
+    if (now - lastRootBackToastMsRef.current > 2800) {
+      lastRootBackToastMsRef.current = now;
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'MAIN MAP',
+          title: 'Already on Home View',
+          subtitle: 'Back stays inside FlapMaps so flight panning never exits the app.',
+          vehicleLine: 'Use your phone Home button or App Switcher to leave.',
+        },
+        undefined,
+        2400
+      );
+    }
+  };
+
   return (
-    <div className="h-[100dvh] w-screen flex flex-col flapmaps-safe-shell gap-2 overflow-hidden">
+    <div className="h-[100dvh] w-screen flex flex-col flapmaps-safe-shell gap-1.5 overflow-hidden">
       {!acceptedLegal && <LegalDisclaimerModal onAccept={handleAcceptTerms} />}
 
       {showGuide && <Part103GuideModal onClose={() => setShowGuide(false)} />}
@@ -1975,6 +2044,8 @@ export default function App() {
           theme={theme}
           nightHighContrast={nightHighContrast}
           satelliteMap={satelliteMap}
+          hudVisible={hudVisible}
+          toolsOpen={toolsOpen}
           includeBackcountryLzs={includeBackcountryLzs}
           personalLzCount={personalLzs.length}
           gpsEnabled={gpsEnabled}
@@ -1990,6 +2061,8 @@ export default function App() {
           onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
           onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
           onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+          onToggleHudVisible={() => setHudVisible((v) => !v)}
+          onSetToolsOpen={setToolsOpen}
           onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
           onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
           onToggleGps={() => setGpsEnabled((v) => !v)}
@@ -2048,6 +2121,15 @@ export default function App() {
             liveAirspaceGeoJson={liveAirspace}
             liveTfrGeoJson={liveTfrs}
             offlineCacheLabel={offlineCacheLabel}
+            isOffline={isOffline}
+            feedStatus={feedStatus}
+            feedStatusNote={feedStatusNote}
+            personalLzCount={personalLzs.length}
+            boardCollapsed={boardCollapsed}
+            plannedMiles={plannedRoute.totalMiles}
+            legendOpen={legendOpen}
+            pitstopSheetOpen={pitstopSheetOpen}
+            reportSheetOpen={reportSheetOpen}
             mapToast={mapToast}
             onDismissToast={dismissMapToast}
             onMapClickSetDestination={handleSetDestinationPin}
@@ -2063,7 +2145,33 @@ export default function App() {
             onEmergencyDivert={handleOpenEmergencyModal}
             onCancelDivert={handleCancelDivert}
             onEndTrip={handleEndTrip}
+            onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
+            onOpenPreflight={() => setShowPreflight(true)}
+            onToggleBoardCollapsed={() => setBoardCollapsed((v) => !v)}
+            onSetLegendOpen={setLegendOpen}
+            onSetPitstopSheetOpen={setPitstopSheetOpen}
+            onSetReportSheetOpen={setReportSheetOpen}
           />
+
+          {/* Integrated Translucent Telemetry Cubes Floating Along Left & Right Edges of the Map */}
+          {windowMode !== 'pip' && (
+            <HudCubesOverlay
+              telemetry={telemetry}
+              flightMode={flightMode}
+              snappedLandingZone={snappedLandingZone}
+              beginnerEasyLabels={beginnerEasyLabels}
+              visible={hudVisible}
+              onTapNearestLz={() => {
+                if (flightMode === 'travel') {
+                  setReportSheetOpen(false);
+                  setPitstopSheetOpen((v) => !v);
+                } else {
+                  setBoardCollapsed(false);
+                }
+              }}
+              onTapFuelCube={handleTapRefueled}
+            />
+          )}
 
           {windowMode === 'pip' && (
             <div className="absolute top-3 left-3 z-20">
@@ -2077,6 +2185,8 @@ export default function App() {
                 theme={theme}
                 nightHighContrast={nightHighContrast}
                 satelliteMap={satelliteMap}
+                hudVisible={hudVisible}
+                toolsOpen={toolsOpen}
                 includeBackcountryLzs={includeBackcountryLzs}
                 personalLzCount={personalLzs.length}
                 gpsEnabled={gpsEnabled}
@@ -2092,6 +2202,8 @@ export default function App() {
                 onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
                 onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
                 onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+                onToggleHudVisible={() => setHudVisible((v) => !v)}
+                onSetToolsOpen={setToolsOpen}
                 onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
                 onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
                 onToggleGps={() => setGpsEnabled((v) => !v)}
@@ -2128,36 +2240,6 @@ export default function App() {
             </button>
           )}
         </div>
-
-        {/* Mobile Collapsed Bottom Bar (Planning Mode Only — keeps map open + 1-tap Preflight & Go) */}
-        {showSideBoard && boardCollapsed && (
-          <div className="lg:hidden enamel-plate rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setBoardCollapsed(false)}
-              className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
-            >
-              <ChevronUp className="w-4 h-4 text-[var(--tower-teal)] shrink-0" />
-              <div className="min-w-0">
-                <div className="font-display text-xs font-bold tracking-wider uppercase truncate">
-                  DEPARTURE BOARD
-                </div>
-                <div className="text-[10px] font-mono opacity-80 truncate">
-                  {snappedLandingZone ? `${snappedLandingZone.code} · ` : ''}
-                  {plannedRoute.totalMiles} MI · {plannedRoute.estimatedHours} HRS
-                </div>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPreflight(true)}
-              className="px-3 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--radar-green)] text-white font-display text-xs font-bold uppercase tracking-wider shadow cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              PREFLIGHT &amp; GO
-            </button>
-          </div>
-        )}
 
         {/* Right Side / Mobile Drawer Departure Board (Unclipped Sticky Header + Scrollable Body) */}
         {showSideBoard && !boardCollapsed && (
