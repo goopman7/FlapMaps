@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Compass,
+  Layers,
   Navigation,
   Radio,
   ShieldAlert,
@@ -21,6 +22,8 @@ interface EmergencyDivertModalProps {
     headingDeg: number;
   };
   emergencyDirectionsEnabled: boolean;
+  satelliteMap: boolean;
+  onEnableSatelliteAndClose: () => void;
   onRedirectOnly: () => void;
   onConfirmBeacon: () => void;
   onClose: () => void;
@@ -33,6 +36,8 @@ export function EmergencyDivertModal({
   glideRadiusMiles,
   nearestSafe,
   emergencyDirectionsEnabled,
+  satelliteMap,
+  onEnableSatelliteAndClose,
   onRedirectOnly,
   onConfirmBeacon,
   onClose,
@@ -150,6 +155,18 @@ export function EmergencyDivertModal({
         >
           <Navigation className="w-4 h-4" />
           REDIRECT ROUTE TO {nearestSafe.stop.code} (NO BEACON)
+        </button>
+
+        {/* Action 1B: Satellite Visual Field Picker inside Green Glide Ring */}
+        <button
+          type="button"
+          onClick={onEnableSatelliteAndClose}
+          className="w-full py-2 px-4 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-xs font-bold uppercase tracking-wider shadow cursor-pointer hover:brightness-110 flex items-center justify-center gap-2"
+        >
+          <Layers className="w-4 h-4" />
+          {satelliteMap
+            ? 'BACK TO SATELLITE MAP — PICK CLEAR FIELD IN GLIDE RING'
+            : 'SWITCH TO SATELLITE VIEW — VISUALLY PICK FIELD IN GLIDE RING'}
         </button>
 
         {/* Action 2: 2-Step Protected Emergency Beacon */}

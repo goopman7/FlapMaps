@@ -9,6 +9,7 @@ import {
   Flag,
   Fuel,
   Info,
+  Layers,
   MapPin,
   Navigation,
   Play,
@@ -64,6 +65,7 @@ export interface MapToastAlert {
 interface FlightMapProps {
   theme: 'day' | 'night';
   nightHighContrast: boolean;
+  satelliteMap: boolean;
   proLayer: boolean;
   flightMode: FlightMode;
   isSimulating: boolean;
@@ -100,6 +102,7 @@ interface FlightMapProps {
   onGoDirectToPitStop: (stop: PitStop) => void;
   onSubmitPilotReport: (type: PilotReportType) => void;
   onRequestReportPin: (pin: CommunityPin) => void;
+  onToggleSatelliteMap: () => void;
   onCycleSimSpeed: () => void;
   onToggleSimulate: () => void;
   onEmergencyDivert: () => void;
@@ -108,6 +111,7 @@ interface FlightMapProps {
 }
 
 const OWN_LAYER_PREFIXES = [
+  'satellite-',
   'hazard-',
   'live-',
   'vfr-',
@@ -214,6 +218,7 @@ function createDestPinContainer(): {
 export function FlightMap({
   theme,
   nightHighContrast,
+  satelliteMap,
   proLayer,
   flightMode,
   isSimulating,
@@ -250,6 +255,7 @@ export function FlightMap({
   onGoDirectToPitStop,
   onSubmitPilotReport,
   onRequestReportPin,
+  onToggleSatelliteMap,
   onCycleSimSpeed,
   onToggleSimulate,
   onEmergencyDivert,
@@ -483,6 +489,45 @@ export function FlightMap({
     styleReadyRef.current = false;
     map.setStyle(getBasemapStyleUrl(theme));
   }, [theme, nightHighContrast]);
+
+  // PERF EFFECT 0: Esri World Imagery Satellite Layer (inserted beneath all aviation overlays, zero flicker!)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+
+    if (!map.getSource('satellite-imagery')) {
+      map.addSource('satellite-imagery', {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 18,
+        attribution:
+          'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener noreferrer">Esri</a> — Esri, Maxar, Earthstar Geographics',
+      });
+    }
+
+    if (!map.getLayer('satellite-layer')) {
+      const beforeLayerId = map.getLayer('hazard-fill') ? 'hazard-fill' : undefined;
+      map.addLayer(
+        {
+          id: 'satellite-layer',
+          type: 'raster',
+          source: 'satellite-imagery',
+          layout: {
+            visibility: satelliteMap ? 'visible' : 'none',
+          },
+          paint: {
+            'raster-opacity': 1,
+          },
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setLayoutProperty('satellite-layer', 'visibility', satelliteMap ? 'visible' : 'none');
+    }
+  }, [styleVersion, satelliteMap]);
 
   // PERF EFFECT 1: Static Hazard Zones — built ONCE per style/theme, NEVER rebuilt on aircraft movement!
   useEffect(() => {
@@ -786,9 +831,15 @@ export function FlightMap({
       const isPitStop = manualSet.has(stop.code);
       const fitsCraft = isLandingSpotSuitableForCraft(stop, aircraft);
       const isUnverified = stop.dataSource === 'osm_unverified';
+      const isPersonal = stop.dataSource === 'personal_lz';
+      const isBackcountry = stop.dataSource === 'backcountry_public';
 
       const borderCol = isPitStop
         ? '#38bdf8'
+        : isPersonal
+        ? '#c084fc'
+        : isBackcountry
+        ? '#fb923c'
         : isUnverified
         ? '#fbbf24'
         : stop.isFreeLanding
@@ -797,18 +848,27 @@ export function FlightMap({
           : '#22c55e'
         : '#f5b700';
 
-      const bgCol = isPitStop ? '#0e5a6d' : isNightHc ? '#0b1220' : '#111418';
-      const glow = isNightHc
-        ? `0 0 8px ${borderCol}88, 0 2px 6px rgba(0,0,0,0.9)`
+      const bgCol = isPitStop
+        ? '#0e5a6d'
+        : isPersonal
+        ? '#4c1d95'
+        : isBackcountry
+        ? '#451a03'
+        : isNightHc
+        ? '#0b1220'
+        : '#111418';
+      const glow = isNightHc || satelliteMap
+        ? `0 0 8px ${borderCol}99, 0 2px 6px rgba(0,0,0,0.9)`
         : '0 2px 5px rgba(0,0,0,0.65)';
 
+      const prefix = isPitStop ? '⛽ ' : isPersonal ? '★ ' : isBackcountry ? '⛰ ' : '';
       const el = document.createElement('div');
       el.style.cursor = 'pointer';
       el.innerHTML = `
-        <div style="background:${bgCol}; color:#ffffff; border:${isNightHc ? '2px' : '1.5px'} solid ${borderCol};
+        <div style="background:${bgCol}; color:#ffffff; border:${isNightHc || satelliteMap ? '2px' : '1.5px'} solid ${borderCol};
                     font:700 10px/1 'B612 Mono', monospace; padding:3px 5px; border-radius:4px;
                     box-shadow:${glow}; letter-spacing:0.04em; opacity:${fitsCraft ? '1' : '0.78'};">
-          ${isPitStop ? '⛽ ' : ''}${escapeHtml(stop.code)}${isUnverified ? '?' : ''}
+          ${prefix}${escapeHtml(stop.code)}${isUnverified ? '?' : ''}
         </div>
       `;
 
@@ -865,7 +925,7 @@ export function FlightMap({
         .setPopup(popup)
         .addTo(map);
     });
-  }, [styleVersion, manualPitStopCodes, aircraft, airports, isNightHc]);
+  }, [styleVersion, manualPitStopCodes, aircraft, airports, isNightHc, satelliteMap]);
 
   // Render Live Pilot Report Pins (XSS-safe HTML escaping + high-contrast night glow)
   useEffect(() => {
@@ -1308,6 +1368,19 @@ export function FlightMap({
           {trackUp ? 'TRACK-UP' : 'NORTH-UP'}
         </button>
 
+        <button
+          onClick={onToggleSatelliteMap}
+          title="Switch between Vector Chart and Esri Satellite Imagery (ideal for visual field inspection)"
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[11px] font-bold uppercase shadow cursor-pointer ${
+            satelliteMap
+              ? 'bg-[var(--radar-green)] text-white'
+              : 'bg-[var(--bg-panel)] text-[var(--text-primary)]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          {satelliteMap ? 'SATELLITE' : 'CHART'}
+        </button>
+
         {!isFollowing && (
           <button
             onClick={handleRecenter}
@@ -1374,6 +1447,18 @@ export function FlightMap({
                   KAJR
                 </span>
                 <span><strong>Green-Rim ICAO:</strong> Verified FREE LZ (? = unverified OSM)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-1 py-0.5 rounded bg-[#4c1d95] text-white border border-[#c084fc] font-mono text-[9px] font-bold shrink-0">
+                  ★ MY1
+                </span>
+                <span><strong>Purple Badge:</strong> Your Local Personal Saved LZs</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-1 py-0.5 rounded bg-[#451a03] text-white border border-[#fb923c] font-mono text-[9px] font-bold shrink-0">
+                  ⛰ 3U2
+                </span>
+                <span><strong>Orange Badge:</strong> Opt-In Backcountry USFS/BLM Strips</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-4 h-4 rounded-full bg-[#22c55e] text-white font-mono text-[9px] font-bold flex items-center justify-center border border-white shrink-0">
@@ -1574,10 +1659,12 @@ export function FlightMap({
               </button>
               <button
                 onClick={() => handleQuickReport('landing_field')}
-                className="p-2 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display font-bold uppercase flex flex-col items-center gap-1 cursor-pointer hover:brightness-110"
+                title="Always verify landowner permission and inspect obstacles before landing"
+                className="p-2 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display font-bold uppercase flex flex-col items-center gap-0.5 cursor-pointer hover:brightness-110"
               >
                 <Flag className="w-4 h-4" />
-                Good Open LZ
+                <span>Good Open LZ</span>
+                <span className="text-[8px] font-mono opacity-85 normal-case">Permission req</span>
               </button>
               <button
                 onClick={() => handleQuickReport('traffic_hazard')}

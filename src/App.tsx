@@ -31,6 +31,7 @@ import { FuelCalibrationModal } from './components/FuelCalibrationModal';
 import { HangarModal } from './components/HangarModal';
 import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
 import { Part103GuideModal } from './components/Part103GuideModal';
+import { PersonalLzModal } from './components/PersonalLzModal';
 import { PinReportModal, type PinModerationReason } from './components/PinReportModal';
 import { PreflightModal } from './components/PreflightModal';
 import {
@@ -54,6 +55,7 @@ import {
   resetAircraftFuelCalibration,
 } from './lib/flightPhysics';
 import {
+  BACKCOUNTRY_PUBLIC_LZS,
   STARTER_PIT_STOPS,
   type PitStop,
   bearingDegrees,
@@ -88,6 +90,7 @@ import {
   saveOfflineRouteCache,
   saveTermsAcceptance,
 } from './lib/offlineCache';
+import { loadPersonalLzs, savePersonalLzs } from './lib/personalLzs';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { playCockpitAlertTone, speakCockpitMessage } from './utils/audioAlerts';
 
@@ -109,8 +112,9 @@ const PILOT_REPORT_META: Record<PilotReportType, { title: string; notes: string 
     notes: 'Convenient Mogas fuel access verified by pilot.',
   },
   landing_field: {
-    title: 'Pilot Report: Good Open LZ',
-    notes: 'Flat, clear field spotted as a good emergency/ultralight LZ.',
+    title: 'Pilot Report: Open LZ (Permission Req)',
+    notes:
+      'Open field spotted — LANDOWNER PERMISSION & visual obstacle inspection required before non-emergency landing.',
   },
   traffic_hazard: {
     title: 'Pilot Report: Birds / Drone / Traffic',
@@ -160,6 +164,11 @@ export default function App() {
   const [nightHighContrast, setNightHighContrast] = useState<boolean>(
     () => localStorage.getItem('flapmaps_night_hc') !== '0'
   );
+  const [satelliteMap, setSatelliteMap] = useState<boolean>(false);
+  const [includeBackcountryLzs, setIncludeBackcountryLzs] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_backcountry_lzs') === '1'
+  );
+  const [personalLzs, setPersonalLzs] = useState<PitStop[]>(() => loadPersonalLzs());
   const [gpsEnabled, setGpsEnabled] = useState<boolean>(
     () => localStorage.getItem('flapmaps_gps_enabled') !== '0'
   );
@@ -215,6 +224,7 @@ export default function App() {
   const [showGuide, setShowGuide] = useState(false);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
+  const [showPersonalLzModal, setShowPersonalLzModal] = useState(false);
   const [reportingPin, setReportingPin] = useState<CommunityPin | null>(null);
   const [hiddenPinIds, setHiddenPinIds] = useState<string[]>(() => loadHiddenPinIds());
   const [fuelCalPrompt, setFuelCalPrompt] = useState<{
@@ -387,6 +397,49 @@ export default function App() {
     localStorage.setItem('flapmaps_gps_enabled', gpsEnabled ? '1' : '0');
   }, [gpsEnabled]);
 
+  useEffect(() => {
+    localStorage.setItem('flapmaps_backcountry_lzs', includeBackcountryLzs ? '1' : '0');
+  }, [includeBackcountryLzs]);
+
+  // Android Hardware / Gesture Back-Button Guard: closes any open modal instead of exiting FlapMaps!
+  const anyModalOpen =
+    showHangar ||
+    showPreflight ||
+    showGuide ||
+    showEmergencyModal ||
+    showSupportModal ||
+    showPersonalLzModal ||
+    Boolean(reportingPin) ||
+    Boolean(fuelCalPrompt);
+
+  const modalHistoryPushedRef = useRef(false);
+  useEffect(() => {
+    if (anyModalOpen && !modalHistoryPushedRef.current) {
+      window.history.pushState({ flapmapsModal: true }, '');
+      modalHistoryPushedRef.current = true;
+    } else if (!anyModalOpen && modalHistoryPushedRef.current) {
+      modalHistoryPushedRef.current = false;
+    }
+  }, [anyModalOpen]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (anyModalOpen) {
+        modalHistoryPushedRef.current = false;
+        setShowHangar(false);
+        setShowPreflight(false);
+        setShowGuide(false);
+        setShowEmergencyModal(false);
+        setShowSupportModal(false);
+        setShowPersonalLzModal(false);
+        setReportingPin(null);
+        setFuelCalPrompt(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [anyModalOpen]);
+
   // Keep device screen awake while actively flying in Travel Mode
   useEffect(() => {
     if (flightMode !== 'travel') return;
@@ -529,16 +582,24 @@ export default function App() {
     };
   }, [position, isOffline]);
 
-  // Combined nationwide + starter landing fields (starter entries take priority for rich curated notes)
+  // 3-Tier Landing Pool: Personal Local LZs + Curated Public Strips + Opt-In USFS/BLM Backcountry + Unverified OSM
   const mergedAirports = useMemo(() => {
     const byCode = new Map<string, PitStop>();
-    for (const s of STARTER_PIT_STOPS) {
+    for (const s of personalLzs) {
       byCode.set(s.code, s);
     }
+    for (const s of STARTER_PIT_STOPS) {
+      if (!byCode.has(s.code)) byCode.set(s.code, s);
+    }
+    if (includeBackcountryLzs) {
+      for (const s of BACKCOUNTRY_PUBLIC_LZS) {
+        if (!byCode.has(s.code)) byCode.set(s.code, s);
+      }
+    }
+    const existingList = Array.from(byCode.values());
     for (const s of discoveredAirports) {
       if (byCode.has(s.code)) continue;
-      // Avoid duplicate markers within 0.6 mi of an existing curated field
-      const duplicateNearby = STARTER_PIT_STOPS.some(
+      const duplicateNearby = existingList.some(
         (cur) => haversineMiles(cur.lat, cur.lon, s.lat, s.lon) < 0.6
       );
       if (!duplicateNearby) {
@@ -546,7 +607,7 @@ export default function App() {
       }
     }
     return Array.from(byCode.values());
-  }, [discoveredAirports]);
+  }, [personalLzs, includeBackcountryLzs, discoveredAirports]);
 
   const visiblePins = useMemo(
     () => pins.filter((p) => !hiddenPinIds.includes(p.id)),
@@ -1717,10 +1778,42 @@ export default function App() {
     [position, aircraft.name]
   );
 
+  const handleAddPersonalLz = useCallback(
+    (lz: PitStop) => {
+      setPersonalLzs((prev) => {
+        const filtered = prev.filter((p) => p.code !== lz.code);
+        const next = [lz, ...filtered];
+        savePersonalLzs(next);
+        return next;
+      });
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'PERSONAL LZ SAVED',
+          title: `★ ${lz.code} — ${lz.name}`,
+          subtitle: `${lz.surface} (${lz.runwayLengthFt} ft) · Stored locally on this device only.`,
+          vehicleLine: 'Now available in Auto-Snap, In-Flight PITSTOP, & Emergency DIVERT.',
+        },
+        undefined,
+        4500
+      );
+    },
+    [showTimedMapToast]
+  );
+
+  const handleDeletePersonalLz = useCallback((code: string) => {
+    setPersonalLzs((prev) => {
+      const next = prev.filter((p) => p.code !== code);
+      savePersonalLzs(next);
+      return next;
+    });
+  }, []);
+
   const handleWipeLocalData = useCallback(() => {
     clearAllLocalFlapMapsData();
     setShowSupportModal(false);
     setHiddenPinIds([]);
+    setPersonalLzs([]);
     setOfflineCachedAtIso(null);
     setFuelCalStore({});
     setTermsRecord(null);
@@ -1751,7 +1844,7 @@ export default function App() {
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
   return (
-    <div className="h-screen w-screen flex flex-col p-2 gap-2 overflow-hidden">
+    <div className="h-[100dvh] w-screen flex flex-col flapmaps-safe-shell gap-2 overflow-hidden">
       {!acceptedLegal && <LegalDisclaimerModal onAccept={handleAcceptTerms} />}
 
       {showGuide && <Part103GuideModal onClose={() => setShowGuide(false)} />}
@@ -1801,9 +1894,37 @@ export default function App() {
           glideRadiusMiles={glideRadiusMiles}
           nearestSafe={nearestSafeForCraft}
           emergencyDirectionsEnabled={emergencyDirectionsEnabled}
+          satelliteMap={satelliteMap}
+          onEnableSatelliteAndClose={() => {
+            setSatelliteMap(true);
+            setShowEmergencyModal(false);
+            showTimedMapToast(
+              {
+                severity: 'caution',
+                badge: 'SATELLITE VISUAL FIELD PICKER',
+                title: 'Inspect Clear Fields Inside Your Green Glide Ring',
+                subtitle: 'Look for flat, obstacle-free, wire-free surfaces aligned into the wind.',
+                vehicleLine: 'Pilot eyes always override map imagery in an emergency.',
+              },
+              undefined,
+              5500
+            );
+          }}
           onRedirectOnly={handleExecuteRedirectOnly}
           onConfirmBeacon={handleExecuteConfirmedBeacon}
           onClose={() => setShowEmergencyModal(false)}
+        />
+      )}
+
+      {showPersonalLzModal && (
+        <PersonalLzModal
+          personalLzs={personalLzs}
+          currentPosition={position}
+          currentDestination={destination}
+          onAddPersonalLz={handleAddPersonalLz}
+          onDeletePersonalLz={handleDeletePersonalLz}
+          onFlyToPersonalLz={handleSelectAirportDirect}
+          onClose={() => setShowPersonalLzModal(false)}
         />
       )}
 
@@ -1849,6 +1970,9 @@ export default function App() {
           windowMode={windowMode}
           theme={theme}
           nightHighContrast={nightHighContrast}
+          satelliteMap={satelliteMap}
+          includeBackcountryLzs={includeBackcountryLzs}
+          personalLzCount={personalLzs.length}
           gpsEnabled={gpsEnabled}
           proLayer={proLayer}
           beginnerEasyLabels={beginnerEasyLabels}
@@ -1861,6 +1985,9 @@ export default function App() {
           audioAlertsEnabled={audioAlertsEnabled}
           onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
           onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
+          onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+          onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
+          onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
           onToggleGps={() => setGpsEnabled((v) => !v)}
           onTogglePro={() => setProLayer((p) => !p)}
           onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
@@ -1889,6 +2016,7 @@ export default function App() {
           <FlightMap
             theme={theme}
             nightHighContrast={nightHighContrast}
+            satelliteMap={satelliteMap}
             proLayer={proLayer}
             flightMode={flightMode}
             isSimulating={isSimulating}
@@ -1925,6 +2053,7 @@ export default function App() {
             onGoDirectToPitStop={handleGoDirectToPitStop}
             onSubmitPilotReport={handleSubmitPilotReport}
             onRequestReportPin={(pin) => setReportingPin(pin)}
+            onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
             onCycleSimSpeed={handleCycleSimSpeed}
             onToggleSimulate={handleToggleSimulate}
             onEmergencyDivert={handleOpenEmergencyModal}
@@ -1943,6 +2072,9 @@ export default function App() {
                 windowMode="pip"
                 theme={theme}
                 nightHighContrast={nightHighContrast}
+                satelliteMap={satelliteMap}
+                includeBackcountryLzs={includeBackcountryLzs}
+                personalLzCount={personalLzs.length}
                 gpsEnabled={gpsEnabled}
                 proLayer={proLayer}
                 beginnerEasyLabels={beginnerEasyLabels}
@@ -1955,6 +2087,9 @@ export default function App() {
                 audioAlertsEnabled={audioAlertsEnabled}
                 onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
                 onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
+                onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+                onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
+                onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
                 onToggleGps={() => setGpsEnabled((v) => !v)}
                 onTogglePro={() => setProLayer((p) => !p)}
                 onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
@@ -2071,13 +2206,22 @@ export default function App() {
                 <Play className="w-3.5 h-3.5 fill-current text-[var(--tower-teal)]" />
                 TEST ROUTE IN SIMULATOR
               </button>
-              <button
-                onClick={handleCacheRouteOffline}
-                className="w-full py-1.5 px-3 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[var(--tower-teal)]/15 font-display text-xs font-bold uppercase tracking-wide cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5 text-[var(--radar-green)]" />
-                {offlineCacheLabel ? `UPDATE OFFLINE CACHE (${offlineCacheLabel})` : 'CACHE ROUTE FOR OFFLINE'}
-              </button>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={handleCacheRouteOffline}
+                  className="py-1.5 px-2 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[var(--tower-teal)]/15 font-display text-[11px] font-bold uppercase tracking-wide cursor-pointer flex items-center justify-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5 text-[var(--radar-green)] shrink-0" />
+                  <span className="truncate">{offlineCacheLabel ? `CACHE (${offlineCacheLabel})` : 'OFFLINE CACHE'}</span>
+                </button>
+                <button
+                  onClick={() => setShowPersonalLzModal(true)}
+                  className="py-1.5 px-2 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[#9333ea]/15 font-display text-[11px] font-bold uppercase tracking-wide cursor-pointer flex items-center justify-center gap-1"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-[#a855f7] shrink-0" />
+                  <span>MY LZs ({personalLzs.length})</span>
+                </button>
+              </div>
             </div>
 
             {/* Active Landing Destination Card */}

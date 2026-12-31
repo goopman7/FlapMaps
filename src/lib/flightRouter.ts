@@ -15,7 +15,7 @@ export interface PitStop {
   landingFeeNote: string;
   ultralightFriendly: boolean;
   safetyScore: number;
-  dataSource?: 'curated' | 'osm_unverified';
+  dataSource?: 'curated' | 'osm_unverified' | 'backcountry_public' | 'personal_lz';
   notes: string;
   legMiles?: number;
   isManualPitStop?: boolean;
@@ -317,6 +317,122 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     ultralightFriendly: true,
     safetyScore: 9,
     notes: 'Classic VFR gateway outside NYC Class B.',
+  },
+];
+
+/**
+ * Opt-in officially designated USFS / BLM / public backcountry landing strips
+ * (strictly excludes National Parks, USFWS Refuges, Wilderness Areas, and State Parks).
+ * Pilots must always inspect surfaces from the air and verify current agency / RAF advisories.
+ */
+export const BACKCOUNTRY_PUBLIC_LZS: PitStop[] = [
+  {
+    code: '3U2',
+    name: 'Johnson Creek (USFS / ID)',
+    lat: 44.9125,
+    lon: -115.4858,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 4960,
+    runwayLengthFt: 3400,
+    surface: 'Turf / Grass',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    dataSource: 'backcountry_public',
+    notes: 'Classic public mountain turf strip in Boise National Forest (high DA — verify Idaho Aviation advisories).',
+  },
+  {
+    code: 'U60',
+    name: 'Big Creek (USFS / ID)',
+    lat: 45.1333,
+    lon: -115.3219,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 5743,
+    runwayLengthFt: 3550,
+    surface: 'Turf / Grass',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 7,
+    dataSource: 'backcountry_public',
+    notes: 'Public Payette National Forest backcountry turf strip — check mountain winds & density altitude.',
+  },
+  {
+    code: 'UT25',
+    name: 'Mineral Canyon (BLM / UT)',
+    lat: 38.5269,
+    lon: -109.9917,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 3980,
+    runwayLengthFt: 2000,
+    surface: 'Open Field',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY BLM — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 7,
+    dataSource: 'backcountry_public',
+    notes: 'Designated BLM public backcountry dirt strip near Green River — inspect surface for ruts before landing.',
+  },
+  {
+    code: '43U',
+    name: 'Mexican Mountain (BLM / UT)',
+    lat: 39.0469,
+    lon: -110.4619,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 4460,
+    runwayLengthFt: 1900,
+    surface: 'Open Field',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY BLM — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 7,
+    dataSource: 'backcountry_public',
+    notes: 'Designated BLM public backcountry strip — check RAF & BLM local notices before arrival.',
+  },
+  {
+    code: 'S77',
+    name: 'Magee (USFS / ID)',
+    lat: 47.8358,
+    lon: -116.2564,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 2983,
+    runwayLengthFt: 3100,
+    surface: 'Turf / Grass',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY USFS — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    dataSource: 'backcountry_public',
+    notes: 'Designated Coeur d’Alene National Forest public turf strip — seasonal open/closed status applies.',
+  },
+  {
+    code: '09U',
+    name: 'Smiley Creek (Public Turf / ID)',
+    lat: 43.8903,
+    lon: -114.8156,
+    fuelType: 'No fuel on field',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 7160,
+    runwayLengthFt: 4900,
+    surface: 'Turf / Grass',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
+    isFreeLanding: true,
+    landingFeeNote: 'BACKCOUNTRY — Verify Agency Rules & Inspect',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    dataSource: 'backcountry_public',
+    notes: 'High-elevation public turf strip in Sawtooth Valley — watch afternoon density altitude.',
   },
 ];
 
@@ -761,6 +877,7 @@ export function snapToSafestFreeLanding(
         avoidControlledAirspace
       );
       let score = dist;
+      if (stop.dataSource === 'personal_lz') score -= 3.5;
       if (stop.dataSource === 'osm_unverified') score += 22;
       if (!stop.isFreeLanding) score += 16;
       if (inForbidden) score += 45;

@@ -90,6 +90,9 @@ interface DashClusterProps {
   windowMode: WindowMode;
   theme: 'day' | 'night';
   nightHighContrast: boolean;
+  satelliteMap: boolean;
+  includeBackcountryLzs: boolean;
+  personalLzCount: number;
   gpsEnabled: boolean;
   proLayer: boolean;
   beginnerEasyLabels: boolean;
@@ -102,6 +105,9 @@ interface DashClusterProps {
   audioAlertsEnabled: boolean;
   onToggleTheme: () => void;
   onToggleNightHighContrast: () => void;
+  onToggleSatelliteMap: () => void;
+  onToggleBackcountryLzs: () => void;
+  onOpenPersonalLzs: () => void;
   onToggleGps: () => void;
   onTogglePro: () => void;
   onToggleBeginnerLabels: () => void;
@@ -133,6 +139,9 @@ export const DashCluster = memo(function DashCluster({
   windowMode,
   theme,
   nightHighContrast,
+  satelliteMap,
+  includeBackcountryLzs,
+  personalLzCount,
   gpsEnabled,
   proLayer,
   beginnerEasyLabels,
@@ -145,6 +154,9 @@ export const DashCluster = memo(function DashCluster({
   audioAlertsEnabled,
   onToggleTheme,
   onToggleNightHighContrast,
+  onToggleSatelliteMap,
+  onToggleBackcountryLzs,
+  onOpenPersonalLzs,
   onToggleGps,
   onTogglePro,
   onToggleBeginnerLabels,
@@ -370,6 +382,42 @@ export const DashCluster = memo(function DashCluster({
                 </button>
 
                 <button
+                  onClick={onToggleBackcountryLzs}
+                  title="Opt in to designated USFS & BLM public backcountry strips (excludes National Parks, Wilderness, & Refuges)"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" />
+                    Backcountry Public LZs
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      includeBackcountryLzs
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {includeBackcountryLzs ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    onOpenPersonalLzs();
+                    setToolsOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#a855f7] shrink-0" />
+                    My Personal LZs (Local)
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[#9333ea] text-white text-[10px] font-mono">
+                    {personalLzCount}
+                  </span>
+                </button>
+
+                <button
                   onClick={onToggleAutoDivertLowFuel}
                   title="Automatically direct route to the closest craft-compatible landing spot at 20% fuel"
                   className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
@@ -533,6 +581,26 @@ export const DashCluster = memo(function DashCluster({
                     {theme === 'day' ? 'Night Cockpit' : 'Day Cockpit'}
                   </span>
                   <span className="text-[10px] opacity-70 uppercase">{theme}</span>
+                </button>
+
+                <button
+                  onClick={onToggleSatelliteMap}
+                  title="Toggle Esri World Imagery satellite view underneath aviation overlays"
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                    Satellite Imagery Layer
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      satelliteMap
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {satelliteMap ? 'SAT' : 'CHART'}
+                  </span>
                 </button>
 
                 <button
