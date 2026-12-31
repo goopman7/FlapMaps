@@ -12,6 +12,7 @@ export interface AircraftProfile {
   mainTankGal: number;
   auxTankGal: number;
   wingspanFt: number;
+  glideRatio: number; // Engine-out glide distance per foot of altitude (e.g. 7 = 7:1)
   reserveMinutes: number;
   has3miStrobe: boolean;
   maxSafeWindKts: number;
@@ -30,11 +31,14 @@ export interface WeatherConditions {
 export interface FuelAndRangeResult {
   usableFuelGal: number;
   reserveFuelGal: number;
+  totalCapacityGal: number;
+  fuelPercent: number;
   enduranceHours: number;
   safeRangeMiles: number;
   totalRangeMiles: number;
   liveMpg: number;
   adjustedGph: number;
+  isLowFuel: boolean;
 }
 
 export interface MountainWindHazard {
@@ -54,10 +58,12 @@ export interface DaylightStatus {
 }
 
 export interface WindComponents {
-  headwindKts: number; // positive = headwind, negative = tailwind
-  crosswindKts: number; // positive = from right, negative = from left
+  headwindKts: number;
+  crosswindKts: number;
   blowTowardDeg: number;
+  fromCardinal: string;
   summary: string;
+  beginnerSummary: string;
 }
 
 export const STARTER_AIRCRAFT: AircraftProfile[] = [
@@ -72,6 +78,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     mainTankGal: 5.0,
     auxTankGal: 0,
     wingspanFt: 28,
+    glideRatio: 7.5,
     reserveMinutes: 20,
     has3miStrobe: true,
     maxSafeWindKts: 12,
@@ -87,6 +94,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     mainTankGal: 3.5,
     auxTankGal: 0,
     wingspanFt: 34,
+    glideRatio: 6.5,
     reserveMinutes: 20,
     has3miStrobe: false,
     maxSafeWindKts: 10,
@@ -102,6 +110,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     mainTankGal: 19.0,
     auxTankGal: 10.0,
     wingspanFt: 25,
+    glideRatio: 4.0,
     reserveMinutes: 30,
     has3miStrobe: true,
     maxSafeWindKts: 22,
@@ -117,6 +126,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     mainTankGal: 8.0,
     auxTankGal: 2.0,
     wingspanFt: 31,
+    glideRatio: 8.0,
     reserveMinutes: 25,
     has3miStrobe: true,
     maxSafeWindKts: 15,
@@ -132,21 +142,38 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     mainTankGal: 18.0,
     auxTankGal: 6.0,
     wingspanFt: 30,
+    glideRatio: 9.5,
     reserveMinutes: 30,
     has3miStrobe: true,
     maxSafeWindKts: 20,
   },
 ];
 
+export function degreesToCardinal(deg: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx];
+}
+
+/**
+ * Engine-out conservative glide radius in statute miles (applies 25% safety margin for turn/wind).
+ */
+export function calculateGlideRadiusMiles(altitudeAglFt: number, glideRatio: number): number {
+  const safeAgl = Math.max(0, altitudeAglFt - 150); // reserve 150 ft for flare/pattern
+  const rawFeet = safeAgl * Math.max(3, glideRatio) * 0.75;
+  return Number(Math.max(0.25, rawFeet / 5280).toFixed(2));
+}
+
 export function calculateFuelAndRange(
   aircraft: AircraftProfile,
   groundSpeedMph: number,
   fuelRemainingGal: number
 ): FuelAndRangeResult {
-  // Larger wingspan slightly improves glide/cruise efficiency relative to 28ft baseline
   const spanFactor = Math.max(0.85, Math.min(1.15, 28 / Math.max(16, aircraft.wingspanFt)));
   const adjustedGph = Number((aircraft.burnRateGph * (0.85 + 0.15 * spanFactor)).toFixed(2));
   const reserveFuelGal = Number(((aircraft.reserveMinutes / 60) * adjustedGph).toFixed(2));
+  const totalCapacityGal = Math.max(0.5, aircraft.mainTankGal + aircraft.auxTankGal);
+  const fuelPercent = Math.max(0, Math.min(100, Math.round((fuelRemainingGal / totalCapacityGal) * 100)));
   const usableFuelGal = Math.max(0, Number((fuelRemainingGal - reserveFuelGal).toFixed(2)));
   const enduranceHours = adjustedGph > 0 ? Number((usableFuelGal / adjustedGph).toFixed(2)) : 0;
   const effectiveSpeedMph = Math.max(15, groundSpeedMph);
@@ -154,15 +181,19 @@ export function calculateFuelAndRange(
   const totalRangeMiles =
     adjustedGph > 0 ? Number(((fuelRemainingGal / adjustedGph) * effectiveSpeedMph).toFixed(1)) : 0;
   const liveMpg = adjustedGph > 0 ? Number((effectiveSpeedMph / adjustedGph).toFixed(1)) : 0;
+  const isLowFuel = fuelRemainingGal <= reserveFuelGal * 1.35;
 
   return {
     usableFuelGal,
     reserveFuelGal,
+    totalCapacityGal,
+    fuelPercent,
     enduranceHours,
     safeRangeMiles,
     totalRangeMiles,
     liveMpg,
     adjustedGph,
+    isLowFuel,
   };
 }
 
@@ -175,7 +206,8 @@ export function assessMountainWindHazard(
 ): MountainWindHazard {
   const angleDiffRad = ((windDirDeg - ridgeOrientationDeg) * Math.PI) / 180;
   const crossRidgeKts = Math.abs(Math.round(windSpeedKts * Math.sin(angleDiffRad)));
-  const lightAircraftBoost = aircraft.category === 'paramotor' || aircraft.category === 'part103' ? 1.25 : 1.0;
+  const lightAircraftBoost =
+    aircraft.category === 'paramotor' || aircraft.category === 'part103' ? 1.25 : 1.0;
   const effectiveWind = crossRidgeKts * lightAircraftBoost;
 
   if (ridgeHeightFt >= 600 && effectiveWind >= 16) {
@@ -213,7 +245,6 @@ export function getDaylightStatus(
   has3miStrobe: boolean,
   now: Date = new Date()
 ): DaylightStatus {
-  // FAA Part 103.11: 30-min civil twilight allowed only with 3 SM anti-collision strobe in uncontrolled airspace
   const twilightMs = has3miStrobe ? 30 * 60 * 1000 : 0;
 
   const today = SunCalc.getTimes(now, lat, lon);
@@ -221,7 +252,6 @@ export function getDaylightStatus(
   const officialSunset = today.sunset;
   const legalEndToday = new Date(today.sunset.getTime() + twilightMs);
 
-  // Case 1: Pre-dawn (before legal sunrise window)
   if (now < legalStartToday) {
     const mins = Math.max(0, Math.round((legalStartToday.getTime() - now.getTime()) / 60000));
     return {
@@ -235,7 +265,6 @@ export function getDaylightStatus(
     };
   }
 
-  // Case 2: Active legal daylight (or legal evening twilight with strobe)
   if (now <= legalEndToday) {
     const mins = Math.max(0, Math.round((legalEndToday.getTime() - now.getTime()) / 60000));
     const inEveningTwilight = has3miStrobe && now > officialSunset;
@@ -250,7 +279,6 @@ export function getDaylightStatus(
     };
   }
 
-  // Case 3: After legal sunset — count down to tomorrow's legal sunrise
   const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
   const nextDay = SunCalc.getTimes(tomorrow, lat, lon);
   const legalStartTomorrow = new Date(nextDay.sunrise.getTime() - twilightMs);
@@ -276,6 +304,7 @@ export function getWindComponents(
   const headwindKts = Math.round(windSpeedKts * Math.cos(relRad));
   const crosswindKts = Math.round(windSpeedKts * Math.sin(relRad));
   const blowTowardDeg = (windFromDeg + 180) % 360;
+  const fromCardinal = degreesToCardinal(windFromDeg);
 
   const headLabel =
     headwindKts > 1
@@ -289,11 +318,26 @@ export function getWindComponents(
       ? `${Math.abs(crosswindKts)}KT ${crosswindKts > 0 ? 'R' : 'L'}-XW`
       : 'LOW XW';
 
+  const beginnerHead =
+    headwindKts > 2
+      ? 'Slowing you down'
+      : headwindKts < -2
+      ? 'Pushing you faster'
+      : 'Steady air';
+  const beginnerSide =
+    Math.abs(crosswindKts) > 3
+      ? crosswindKts > 0
+        ? 'pushing from right'
+        : 'pushing from left'
+      : 'calm crosswind';
+
   return {
     headwindKts,
     crosswindKts,
     blowTowardDeg,
+    fromCardinal,
     summary: `${headLabel} · ${crossLabel}`,
+    beginnerSummary: `${beginnerHead}, ${beginnerSide}`,
   };
 }
 

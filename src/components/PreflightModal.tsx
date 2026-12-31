@@ -44,6 +44,7 @@ export function PreflightModal({
   });
 
   const densityAlt = computeDensityAltitudeFt(weather.fieldElevationFt, weather.tempC);
+  const highDaWarning = densityAlt > weather.fieldElevationFt + 1500;
   const mtnHazard = assessMountainWindHazard(
     profile,
     weather.windSpeedKts,
@@ -58,7 +59,7 @@ export function PreflightModal({
   const riskLevel =
     mtnHazard.level === 'SEVERE_ROTOR' || !daylight.isLegalNow
       ? 'HIGH'
-      : windRisk || mtnHazard.level === 'CAUTION'
+      : windRisk || mtnHazard.level === 'CAUTION' || highDaWarning
       ? 'MODERATE'
       : 'LOW';
 
@@ -71,7 +72,6 @@ export function PreflightModal({
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3">
       <div className="enamel-plate rounded-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto p-4 space-y-3.5 shadow-2xl">
-        {/* Header */}
         <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)] pb-2">
           <div>
             <div className="font-display text-base font-bold tracking-widest uppercase flex items-center gap-2">
@@ -91,7 +91,6 @@ export function PreflightModal({
           </button>
         </div>
 
-        {/* Auto Risk Verdict Banner */}
         <div
           className={`p-3 rounded-xl border-2 border-[var(--border-bezel)] flex flex-wrap items-center justify-between gap-2 ${
             riskLevel === 'HIGH'
@@ -110,11 +109,18 @@ export function PreflightModal({
             PREFLIGHT RISK: {riskLevel}
           </div>
           <div className="font-mono text-xs font-bold">
-            DA {densityAlt} FT · {daylight.shortLabel} {formatDurationCompact(daylight.minutesRemaining)}
+            DA {densityAlt} FT · {daylight.shortLabel}{' '}
+            {formatDurationCompact(daylight.minutesRemaining)}
           </div>
         </div>
 
-        {/* Live Weather Inputs */}
+        {highDaWarning && (
+          <div className="text-[11px] font-mono p-2 rounded-lg bg-[#f5b700]/25 border border-[#d97706]">
+            <strong>High Density Altitude ({densityAlt} ft):</strong> Expect longer takeoff roll and
+            slower climb rate — especially in Part 103 ultralights.
+          </div>
+        )}
+
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
             <span className="font-display font-bold uppercase text-[10px] opacity-75 flex items-center gap-1">
@@ -179,7 +185,6 @@ export function PreflightModal({
           </label>
         </div>
 
-        {/* Step 1: Quick Pilot Safety Checklist */}
         <div className="bg-[var(--bg-chassis)] border-2 border-[var(--border-bezel)] rounded-xl p-3 space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-display text-xs font-bold uppercase tracking-wider">
@@ -205,7 +210,7 @@ export function PreflightModal({
             />
             <span>
               <strong>Airspace &amp; TFRs Verified:</strong> Confirmed official FAA NOTAMs/TFRs and
-              avoidance of blue Class B/C/D rings.
+              avoidance of restricted/controlled airspace for <strong>{profile.name}</strong>.
             </span>
           </label>
 
@@ -218,7 +223,8 @@ export function PreflightModal({
             />
             <span>
               <strong>Fuel &amp; Reserve Ready:</strong> Trip is <strong>{routeMiles} MI</strong>{' '}
-              vs. <strong>{safeRangeMiles} MI</strong> safe range ({profile.reserveMinutes} min reserve).
+              vs. <strong>{safeRangeMiles} MI</strong> safe range ({profile.reserveMinutes} min
+              reserve).
             </span>
           </label>
 
@@ -237,7 +243,6 @@ export function PreflightModal({
           </label>
         </div>
 
-        {/* Step 2: Prominent, Unmistakable Working GO Button */}
         <div className="pt-1 space-y-2">
           <div className="font-display text-[11px] font-bold uppercase tracking-widest opacity-80">
             STEP 2 · LAUNCH TRAVEL MODE
@@ -265,7 +270,7 @@ export function PreflightModal({
                 GO + TEST SIMULATOR
               </span>
               <span className="font-mono text-[10px] font-normal opacity-85 normal-case">
-                Fly route on PC to test map &amp; gauges
+                Fly route on PC to test map &amp; alerts
               </span>
             </button>
           </div>

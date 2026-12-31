@@ -119,6 +119,16 @@ html, body, #root {
   animation: rotorSpin 0.45s linear infinite;
 }
 
+@keyframes toastDrain {
+  from { width: 100%; }
+  to { width: 0%; }
+}
+.toast-countdown {
+  animation-name: toastDrain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
 .maplibregl-popup-content {
   border: 2px solid #1b1f24 !important;
   border-radius: 8px !important;

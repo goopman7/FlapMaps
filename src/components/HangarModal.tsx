@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plane, X } from 'lucide-react';
+import { Plane, ShieldCheck, X } from 'lucide-react';
 import { STARTER_AIRCRAFT, type AircraftProfile } from '../lib/flightPhysics';
 import {
   AIRCRAFT_ICON_OPTIONS,
@@ -13,6 +13,18 @@ interface HangarModalProps {
   onClose: () => void;
 }
 
+const CATEGORY_RULE_SUMMARY: Record<AircraftProfile['category'], string> = {
+  part103:
+    'Part 103 Rules: Auto-avoids Class B/C/D, Restricted, & Congested Areas. Prior ATC auth required for controlled airspace.',
+  paramotor:
+    'Paramotor (Part 103): Auto-avoids Class B/C/D, Restricted, Congested Areas, & Ridge Rotors.',
+  helicopter:
+    'Light Helicopter: Auto-avoids Restricted & Class B; alerts for Class C/D 2-way radio requirements.',
+  trike:
+    'Weight-Shift Trike: Auto-avoids Restricted & Class B; alerts for Class C/D radio & Mode C rules.',
+  lsa: 'Light Sport / Bush Plane: Auto-avoids Restricted & Class B; alerts for Class C/D 2-way radio & ADS-B.',
+};
+
 export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
   const [draft, setDraft] = useState<AircraftProfile>(profile);
 
@@ -24,11 +36,10 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3">
       <div className="enamel-plate rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto p-4 space-y-4 shadow-2xl">
-        {/* Header */}
         <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)] pb-2">
           <div className="font-display text-base font-bold tracking-widest uppercase flex items-center gap-2">
             <Plane className="w-5 h-5 text-[var(--tower-teal)]" />
-            HANGAR · AIRCRAFT &amp; MAP ICON CUSTOMIZER
+            HANGAR · AIRCRAFT, RULES &amp; MAP ICON
           </div>
           <button
             onClick={onClose}
@@ -39,10 +50,9 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
           </button>
         </div>
 
-        {/* Starter Presets */}
         <div className="space-y-1.5">
           <div className="font-display text-[11px] font-bold uppercase tracking-wider opacity-75">
-            QUICK PRESETS
+            SELECT AIRCRAFT CLASS (CONTROLS AIRSPACE PERMISSIONS &amp; ALERTS)
           </div>
           <div className="flex flex-wrap gap-1.5">
             {STARTER_AIRCRAFT.map((preset) => (
@@ -51,7 +61,7 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
                 type="button"
                 onClick={() => setDraft(preset)}
                 className={`px-2.5 py-1 rounded-lg border-2 border-[var(--border-bezel)] font-display text-xs font-bold uppercase cursor-pointer ${
-                  draft.id === preset.id
+                  draft.category === preset.category
                     ? 'bg-[var(--tower-teal)] text-white'
                     : 'bg-[var(--bg-chassis)]'
                 }`}
@@ -60,9 +70,12 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
               </button>
             ))}
           </div>
+          <div className="flex items-start gap-1.5 text-[11px] font-mono bg-[var(--bg-chassis)] p-2 rounded-lg border border-[var(--border-bezel)]">
+            <ShieldCheck className="w-4 h-4 text-[var(--tower-teal)] shrink-0 mt-0.5" />
+            <span>{CATEGORY_RULE_SUMMARY[draft.category]}</span>
+          </div>
         </div>
 
-        {/* Aircraft Map Icon Selector with Live SVG Previews */}
         <div className="space-y-2">
           <div className="font-display text-[11px] font-bold uppercase tracking-wider opacity-75">
             CHOOSE YOUR MAP AIRCRAFT ICON
@@ -96,7 +109,6 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
           </div>
         </div>
 
-        {/* Livery Color Picker */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-chassis)] p-2.5 rounded-xl border border-[var(--border-bezel)]">
           <span className="font-display text-xs font-bold uppercase tracking-wider">
             ICON LIVERY COLOR
@@ -119,7 +131,6 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
           </div>
         </div>
 
-        {/* Aircraft Performance & Tank Specs */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs col-span-2 sm:col-span-3">
             <span className="font-display font-bold uppercase text-[10px] opacity-75">
@@ -218,22 +229,22 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
 
           <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
             <span className="font-display font-bold uppercase text-[10px] opacity-75">
-              Fuel Reserve (MIN)
+              Glide Ratio (e.g. 7:1)
             </span>
             <input
               type="number"
-              min={10}
-              max={60}
-              value={draft.reserveMinutes}
+              step="0.5"
+              min={3}
+              max={30}
+              value={draft.glideRatio}
               onChange={(e) =>
-                setDraft((d) => ({ ...d, reserveMinutes: Number(e.target.value) || 20 }))
+                setDraft((d) => ({ ...d, glideRatio: Number(e.target.value) || 7 }))
               }
               className="mt-0.5 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
         </div>
 
-        {/* Strobe Toggle */}
         <label className="flex items-center gap-2.5 bg-[var(--bg-chassis)] p-2.5 rounded-xl border border-[var(--border-bezel)] text-xs cursor-pointer">
           <input
             type="checkbox"
@@ -247,7 +258,6 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
           </span>
         </label>
 
-        {/* Save Button */}
         <div className="flex justify-end gap-2">
           <button
             type="button"
@@ -261,7 +271,7 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
             onClick={handleSave}
             className="px-5 py-2 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-xs font-bold uppercase tracking-wider cursor-pointer hover:brightness-110"
           >
-            SAVE AIRCRAFT &amp; ICON
+            SAVE AIRCRAFT &amp; RULES
           </button>
         </div>
       </div>

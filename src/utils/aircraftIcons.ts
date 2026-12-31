@@ -31,7 +31,7 @@ export const LIVERY_COLORS: { name: string; hex: string }[] = [
 export function getAircraftSvg(
   type: AircraftIconType,
   accentColor = '#f5b700',
-  size = 54,
+  size = 56,
   showHeadingBeam = true
 ): string {
   const shapes: Record<AircraftIconType, string> = {

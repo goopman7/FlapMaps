@@ -8,10 +8,23 @@ export interface PitStop {
   fuelType: string;
   ctafFreq: string;
   elevationFt: number;
+  surface: 'Paved' | 'Turf / Grass' | 'Open Field';
+  isFreeLanding: boolean;
+  landingFeeNote: string;
+  ultralightFriendly: boolean;
+  safetyScore: number;
   notes: string;
   legMiles?: number;
   clearanceWarning?: string;
 }
+
+export type HazardKind =
+  | 'restricted'
+  | 'class_b'
+  | 'class_c'
+  | 'class_d'
+  | 'congested'
+  | 'ridge_rotor';
 
 export interface HazardZone {
   id: string;
@@ -19,10 +32,35 @@ export interface HazardZone {
   lat: number;
   lon: number;
   radiusMiles: number;
-  kind: 'class_b' | 'class_c' | 'class_d' | 'congested' | 'ridge_rotor';
+  kind: HazardKind;
   floorFt: string;
   ceilingFt: string;
   description: string;
+}
+
+export interface AirspacePermission {
+  status: 'PROHIBITED' | 'CLEARANCE_REQ' | 'CAUTION';
+  allowed: boolean;
+  mustAvoidInRouter: boolean;
+  shortVerdict: string;
+  detailMessage: string;
+  spokenVerdict: string;
+}
+
+export interface ProximityAlert {
+  zone: HazardZone;
+  distanceToEdgeMiles: number;
+  inside: boolean;
+  permission: AirspacePermission;
+}
+
+export interface SafeLandingSnapResult {
+  snapped: boolean;
+  lat: number;
+  lon: number;
+  landingZone: PitStop | null;
+  snapDistanceMiles: number;
+  reason: string;
 }
 
 export interface SafeRouteResult {
@@ -36,23 +74,18 @@ export interface SafeRouteResult {
 export const STARTER_PIT_STOPS: PitStop[] = [
   {
     code: 'KAJR',
-    name: 'Habersham County',
+    name: 'Habersham County Airport',
     lat: 34.4998,
     lon: -83.5567,
     fuelType: '100LL / Mogas nearby',
     ctafFreq: '122.8 MHz',
     elevationFt: 1448,
-    notes: 'Friendly North GA uncontrolled field, open ramp access.',
-  },
-  {
-    code: 'KGVL',
-    name: 'Lee Gilmer Memorial',
-    lat: 34.2726,
-    lon: -83.8302,
-    fuelType: '100LL / Jet-A',
-    ctafFreq: '123.075 MHz',
-    elevationFt: 1276,
-    notes: 'Watch Lake Lanier weekend traffic and city congested area.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public ramp & tie-down',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Uncontrolled North GA public field with open approaches.',
   },
   {
     code: 'KTOC',
@@ -62,17 +95,42 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Ethanol-free Mogas 0.3 mi',
     ctafFreq: '122.8 MHz',
     elevationFt: 996,
-    notes: 'Great ultralight-friendly uncontrolled stop.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public landing',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Ultralight-friendly uncontrolled stop clear of congested areas.',
   },
   {
     code: 'KDZJ',
     name: 'Blairsville Airport',
     lat: 34.8543,
     lon: -84.0005,
-    fuelType: '100LL',
+    fuelType: '100LL Self-Serve',
     ctafFreq: '122.8 MHz',
     elevationFt: 1911,
-    notes: 'Mountain valley airport — check ridge wind before crossing Blood Mtn.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public landing',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    notes: 'Mountain valley airport — watch ridge winds on Blood Mtn approach.',
+  },
+  {
+    code: '9A0',
+    name: 'Lumpkin County / Wimpy Field',
+    lat: 34.5768,
+    lon: -83.9912,
+    fuelType: 'No fuel (Mogas 1 mi)',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 1320,
+    surface: 'Turf / Grass',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE grass strip / ultralight LZ',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Quiet uncontrolled grass strip ideal for ultralights & paramotors.',
   },
   {
     code: 'KCEU',
@@ -82,7 +140,57 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Self-Serve',
     ctafFreq: '122.7 MHz',
     elevationFt: 891,
-    notes: 'Easy Piedmont fuel stop south of Blue Ridge escarpment.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public ramp',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Wide Piedmont approaches south of the Blue Ridge escarpment.',
+  },
+  {
+    code: 'KJCA',
+    name: 'Jackson County Airport',
+    lat: 34.175,
+    lon: -83.5616,
+    fuelType: '100LL Self-Serve',
+    ctafFreq: '122.7 MHz',
+    elevationFt: 951,
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public landing',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Clean rural uncontrolled airport south of Gainesville.',
+  },
+  {
+    code: 'KGVL',
+    name: 'Lee Gilmer Memorial',
+    lat: 34.2726,
+    lon: -83.8302,
+    fuelType: '100LL / Jet-A',
+    ctafFreq: '123.075 MHz',
+    elevationFt: 1276,
+    surface: 'Paved',
+    isFreeLanding: false,
+    landingFeeNote: 'FBO ramp fee may apply',
+    ultralightFriendly: false,
+    safetyScore: 6,
+    notes: 'Busy Lake Lanier traffic and borders Gainesville congested area.',
+  },
+  {
+    code: '24A',
+    name: 'Jackson County / Sylva Field',
+    lat: 35.3171,
+    lon: -83.2098,
+    fuelType: '100LL Self-Serve',
+    ctafFreq: '122.8 MHz',
+    elevationFt: 2857,
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public mountain ramp',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    notes: 'Scenic Western NC strip; check density altitude in summer.',
   },
   {
     code: 'KMRN',
@@ -92,7 +200,12 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL',
     ctafFreq: '122.7 MHz',
     elevationFt: 1270,
-    notes: 'Clear of Charlotte Class B; good foothills fuel stop.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public landing',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Clear of Charlotte Class B; great foothills fuel stop.',
   },
   {
     code: 'KSVH',
@@ -102,7 +215,12 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Self-Serve',
     ctafFreq: '122.725 MHz',
     elevationFt: 965,
-    notes: 'Stay north of CLT Class B veil.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public transient ramp',
+    ultralightFriendly: true,
+    safetyScore: 8,
+    notes: 'Stay north of Charlotte Class B veil.',
   },
   {
     code: 'KSHD',
@@ -112,7 +230,12 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL',
     ctafFreq: '123.0 MHz',
     elevationFt: 1201,
-    notes: 'Scenic valley corridor away from DC SFRA.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE GA tie-down',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Valley corridor well clear of DC SFRA.',
   },
   {
     code: 'N40',
@@ -122,7 +245,12 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Mogas',
     ctafFreq: '122.8 MHz',
     elevationFt: 560,
-    notes: 'Classic VFR light-sport gateway outside NYC Class B.',
+    surface: 'Paved',
+    isFreeLanding: true,
+    landingFeeNote: 'FREE public light-sport field',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Classic VFR gateway outside NYC Class B.',
   },
 ];
 
@@ -132,11 +260,11 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     name: 'Atlanta Class B Airspace',
     lat: 33.6407,
     lon: -84.4277,
-    radiusMiles: 26,
+    radiusMiles: 24,
     kind: 'class_b',
     floorFt: 'SFC / 2,500',
     ceilingFt: '12,500 MSL',
-    description: 'Class B Mode C veil — Part 103 prohibited without prior ATC authorization.',
+    description: 'Class B Mode C veil — explicit ATC clearance required; Part 103 prohibited without prior auth.',
   },
   {
     id: 'gvl-congested',
@@ -147,18 +275,40 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     kind: 'congested',
     floorFt: 'SFC',
     ceilingFt: '1,500 AGL',
-    description: 'FAA Part 103.15 prohibits ultralight flight over congested city areas.',
+    description: 'FAA Part 103.15 forbids ultralight/paramotor flight over congested city areas.',
+  },
+  {
+    id: 'merrill-restricted',
+    name: 'Camp Merrill Military Ops / Restricted',
+    lat: 34.6295,
+    lon: -84.0885,
+    radiusMiles: 3.8,
+    kind: 'restricted',
+    floorFt: 'SFC',
+    ceilingFt: '6,000 MSL',
+    description: 'Active military ranger training & parachute drop zone — forbidden fly area when hot.',
   },
   {
     id: 'blood-mtn-rotor',
     name: 'Blood Mountain Ridge Rotor',
     lat: 34.7398,
     lon: -83.9369,
-    radiusMiles: 5.5,
+    radiusMiles: 5.0,
     kind: 'ridge_rotor',
     floorFt: 'SFC',
     ceilingFt: '5,500 MSL',
-    description: '4,458 ft Appalachian ridge — strong updrafts windward and leeward sink in NW wind.',
+    description: '4,458 ft Appalachian ridge — strong windward updrafts & severe leeward sink.',
+  },
+  {
+    id: 'ahn-class-d',
+    name: 'Athens Ben Epps Class D',
+    lat: 33.9486,
+    lon: -83.3263,
+    radiusMiles: 4.6,
+    kind: 'class_d',
+    floorFt: 'SFC',
+    ceilingFt: '3,300 MSL',
+    description: 'Towered Class D airspace — two-way radio required; Part 103 needs prior ATC authorization.',
   },
   {
     id: 'gsp-class-c',
@@ -169,7 +319,7 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     kind: 'class_c',
     floorFt: 'SFC / 2,200',
     ceilingFt: '5,000 MSL',
-    description: 'Class C controlled airspace — two-way radio or prior Part 103 ATC clearance required.',
+    description: 'Class C controlled airspace — two-way radio & Mode C required; Part 103 prohibited without prior auth.',
   },
   {
     id: 'clt-class-b',
@@ -216,6 +366,21 @@ export function interpolatePoint(
   return [lat1 + (lat2 - lat1) * t, lon1 + (lon2 - lon1) * t];
 }
 
+function destinationPoint(
+  lat: number,
+  lon: number,
+  bearingDeg: number,
+  distMiles: number
+): [number, number] {
+  const latDegPerMile = 1 / 69.0;
+  const lonDegPerMile = 1 / (69.0 * Math.cos((lat * Math.PI) / 180));
+  const rad = (bearingDeg * Math.PI) / 180;
+  return [
+    lat + Math.cos(rad) * distMiles * latDegPerMile,
+    lon + Math.sin(rad) * distMiles * lonDegPerMile,
+  ];
+}
+
 function pointToSegmentMiles(
   pLat: number,
   pLon: number,
@@ -235,6 +400,280 @@ function pointToSegmentMiles(
   return haversineMiles(pLat, pLon, projLat, projLon);
 }
 
+export function evaluateAirspacePermission(
+  zone: HazardZone,
+  aircraft: AircraftProfile
+): AirspacePermission {
+  const isPart103 = aircraft.category === 'part103' || aircraft.category === 'paramotor';
+  const shortName = aircraft.name.split('(')[0].trim();
+
+  if (zone.kind === 'restricted') {
+    return {
+      status: 'PROHIBITED',
+      allowed: false,
+      mustAvoidInRouter: true,
+      shortVerdict: 'NOT ALLOWED (RESTRICTED)',
+      detailMessage: `${shortName}: Prohibited without controlling agency clearance. Auto-routed around.`,
+      spokenVerdict: `Not allowed in your ${shortName}. Stay clear.`,
+    };
+  }
+
+  if (zone.kind === 'congested') {
+    if (isPart103) {
+      return {
+        status: 'PROHIBITED',
+        allowed: false,
+        mustAvoidInRouter: true,
+        shortVerdict: 'NOT ALLOWED (PART 103.15)',
+        detailMessage: `${shortName}: FAA Part 103 forbids flight over congested areas. Auto-routed around.`,
+        spokenVerdict: `Not allowed over congested areas in your ${shortName}.`,
+      };
+    }
+    return {
+      status: 'CAUTION',
+      allowed: true,
+      mustAvoidInRouter: false,
+      shortVerdict: 'ALLOWED (MIN 1,000 FT AGL)',
+      detailMessage: `${shortName}: Allowed above 1,000 ft over highest obstacle (14 CFR 91.119).`,
+      spokenVerdict: `Allowed in your ${shortName} above 1,000 feet AGL.`,
+    };
+  }
+
+  if (zone.kind === 'class_b') {
+    if (isPart103) {
+      return {
+        status: 'PROHIBITED',
+        allowed: false,
+        mustAvoidInRouter: true,
+        shortVerdict: 'NOT ALLOWED (NO PART 103)',
+        detailMessage: `${shortName}: Forbidden in Class B without prior ATC authorization. Auto-routed around.`,
+        spokenVerdict: `Not allowed in your ${shortName} without prior ATC authorization.`,
+      };
+    }
+    return {
+      status: 'CLEARANCE_REQ',
+      allowed: true,
+      mustAvoidInRouter: true,
+      shortVerdict: 'ATC CLEARANCE + MODE C REQ',
+      detailMessage: `${shortName}: Allowed ONLY with explicit "Cleared into Class B" + Mode C/ADS-B Out.`,
+      spokenVerdict: `Explicit ATC clearance and transponder required in your ${shortName}.`,
+    };
+  }
+
+  if (zone.kind === 'class_c') {
+    if (isPart103) {
+      return {
+        status: 'PROHIBITED',
+        allowed: false,
+        mustAvoidInRouter: true,
+        shortVerdict: 'NOT ALLOWED (PRIOR AUTH REQ)',
+        detailMessage: `${shortName}: Class C forbidden without prior ATC authorization. Auto-routed around.`,
+        spokenVerdict: `Not allowed in your ${shortName} without prior ATC authorization.`,
+      };
+    }
+    return {
+      status: 'CLEARANCE_REQ',
+      allowed: true,
+      mustAvoidInRouter: false,
+      shortVerdict: 'ALLOWED W/ 2-WAY RADIO + ADS-B',
+      detailMessage: `${shortName}: Allowed after establishing 2-way radio contact with Approach + Mode C.`,
+      spokenVerdict: `Allowed in your ${shortName} with two-way radio and transponder.`,
+    };
+  }
+
+  if (zone.kind === 'class_d') {
+    if (isPart103) {
+      return {
+        status: 'PROHIBITED',
+        allowed: false,
+        mustAvoidInRouter: true,
+        shortVerdict: 'NOT ALLOWED (PRIOR AUTH REQ)',
+        detailMessage: `${shortName}: Towered Class D requires prior ATC authorization for Part 103.`,
+        spokenVerdict: `Not allowed in your ${shortName} without prior tower authorization.`,
+      };
+    }
+    return {
+      status: 'CLEARANCE_REQ',
+      allowed: true,
+      mustAvoidInRouter: false,
+      shortVerdict: 'ALLOWED W/ TOWER 2-WAY RADIO',
+      detailMessage: `${shortName}: Allowed once 2-way radio communication is established with Tower.`,
+      spokenVerdict: `Allowed in your ${shortName} after establishing two-way tower radio.`,
+    };
+  }
+
+  return {
+    status: 'CAUTION',
+    allowed: true,
+    mustAvoidInRouter: isPart103,
+    shortVerdict: isPart103 ? 'SEVERE ROTOR — AVOID LEE SIDE' : 'MOUNTAIN TURBULENCE CAUTION',
+    detailMessage: `${shortName}: Allowed, but expect strong windward updrafts & leeward sink. Cross at 45° (+1,000 ft).`,
+    spokenVerdict: `Mountain wind caution for your ${shortName}. Cross ridges at 45 degrees with extra altitude.`,
+  };
+}
+
+export function isPointInsideForbiddenZone(
+  lat: number,
+  lon: number,
+  aircraft: AircraftProfile
+): boolean {
+  for (const hz of STARTER_HAZARD_ZONES) {
+    const perm = evaluateAirspacePermission(hz, aircraft);
+    if (!perm.mustAvoidInRouter) continue;
+    if (haversineMiles(lat, lon, hz.lat, hz.lon) <= hz.radiusMiles + 0.5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function snapToSafestFreeLanding(
+  tappedLat: number,
+  tappedLon: number,
+  aircraft: AircraftProfile,
+  autoSnapEnabled: boolean,
+  maxSearchMiles = 38
+): SafeLandingSnapResult {
+  if (!autoSnapEnabled) {
+    return {
+      snapped: false,
+      lat: tappedLat,
+      lon: tappedLon,
+      landingZone: null,
+      snapDistanceMiles: 0,
+      reason: 'Auto-Snap Landing is OFF — pin placed at exact coordinates.',
+    };
+  }
+
+  const isUltralight = aircraft.category === 'part103' || aircraft.category === 'paramotor';
+
+  const scored = STARTER_PIT_STOPS.map((stop) => {
+    const dist = haversineMiles(tappedLat, tappedLon, stop.lat, stop.lon);
+    const inForbidden = isPointInsideForbiddenZone(stop.lat, stop.lon, aircraft);
+    let score = dist;
+    if (!stop.isFreeLanding) score += 16;
+    if (inForbidden) score += 28;
+    if (isUltralight && !stop.ultralightFriendly) score += 14;
+    score -= stop.safetyScore * 0.6;
+    return { stop, dist, score };
+  })
+    .filter((item) => item.dist <= maxSearchMiles)
+    .sort((a, b) => a.score - b.score);
+
+  if (scored.length === 0) {
+    return {
+      snapped: false,
+      lat: tappedLat,
+      lon: tappedLon,
+      landingZone: null,
+      snapDistanceMiles: 0,
+      reason: 'No public landing strip within 38 mi — kept exact coordinates.',
+    };
+  }
+
+  const best = scored[0];
+  return {
+    snapped: true,
+    lat: best.stop.lat,
+    lon: best.stop.lon,
+    landingZone: best.stop,
+    snapDistanceMiles: Number(best.dist.toFixed(1)),
+    reason: best.stop.isFreeLanding
+      ? `Snapped to ${best.stop.code} (${best.stop.name}) — FREE safe landing (${best.dist.toFixed(1)} mi from tap).`
+      : `Snapped to safest nearby field ${best.stop.code} (${best.stop.name}, ${best.dist.toFixed(1)} mi from tap).`,
+  };
+}
+
+function routeSegmentAroundHazards(
+  start: [number, number],
+  end: [number, number],
+  hazards: HazardZone[],
+  avoidedNames: Set<string>,
+  depth = 0
+): [number, number][] {
+  if (depth >= 4) return [start, end];
+
+  let hitZone: HazardZone | null = null;
+  let closestToStart = Infinity;
+
+  for (const hz of hazards) {
+    const bufferRadius = hz.radiusMiles + 1.2;
+    const distSeg = pointToSegmentMiles(hz.lat, hz.lon, start[0], start[1], end[0], end[1]);
+    const distA = haversineMiles(hz.lat, hz.lon, start[0], start[1]);
+    const distB = haversineMiles(hz.lat, hz.lon, end[0], end[1]);
+
+    if (distSeg < bufferRadius && distA > hz.radiusMiles * 0.85 && distB > hz.radiusMiles * 0.85) {
+      if (distA < closestToStart) {
+        closestToStart = distA;
+        hitZone = hz;
+      }
+    }
+  }
+
+  if (!hitZone) return [start, end];
+
+  avoidedNames.add(hitZone.name);
+
+  const courseBearing = bearingDegrees(start[0], start[1], end[0], end[1]);
+  const clearanceMiles = hitZone.radiusMiles + 2.2;
+
+  const buildArc = (sideSign: 1 | -1): [number, number][] => {
+    const p1 = destinationPoint(
+      hitZone!.lat,
+      hitZone!.lon,
+      (courseBearing + sideSign * 120 + 360) % 360,
+      clearanceMiles
+    );
+    const p2 = destinationPoint(
+      hitZone!.lat,
+      hitZone!.lon,
+      (courseBearing + sideSign * 90 + 360) % 360,
+      clearanceMiles
+    );
+    const p3 = destinationPoint(
+      hitZone!.lat,
+      hitZone!.lon,
+      (courseBearing + sideSign * 60 + 360) % 360,
+      clearanceMiles
+    );
+    return [p1, p2, p3];
+  };
+
+  const pathLength = (pts: [number, number][]) => {
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      total += haversineMiles(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+    }
+    return total;
+  };
+
+  const leftArc = buildArc(-1);
+  const rightArc = buildArc(1);
+
+  const leftFull: [number, number][] = [start, ...leftArc, end];
+  const rightFull: [number, number][] = [start, ...rightArc, end];
+
+  const chosenMid = pathLength(leftFull) <= pathLength(rightFull) ? leftArc : rightArc;
+
+  const remainingHazards = hazards.filter((h) => h.id !== hitZone!.id);
+  const entryLeg = routeSegmentAroundHazards(
+    start,
+    chosenMid[0],
+    remainingHazards,
+    avoidedNames,
+    depth + 1
+  );
+  const exitLeg = routeSegmentAroundHazards(
+    chosenMid[2],
+    end,
+    remainingHazards,
+    avoidedNames,
+    depth + 1
+  );
+
+  return [...entryLeg, chosenMid[1], ...exitLeg];
+}
+
 export function computeSafeVfrRoute(
   start: [number, number],
   dest: [number, number],
@@ -242,41 +681,18 @@ export function computeSafeVfrRoute(
   safeRangeMiles: number,
   avoidCongested: boolean
 ): SafeRouteResult {
-  const avoidedHazards: string[] = [];
-  const waypoints: [number, number][] = [start];
+  const activeForbidden = STARTER_HAZARD_ZONES.filter((hz) => {
+    if (!avoidCongested && hz.kind === 'congested') return false;
+    return evaluateAirspacePermission(hz, aircraft).mustAvoidInRouter;
+  });
 
-  // Check if direct leg clips a hazard zone and nudge around it
-  for (const hz of STARTER_HAZARD_ZONES) {
-    if (!avoidCongested && hz.kind === 'congested') continue;
-    const dist = pointToSegmentMiles(hz.lat, hz.lon, start[0], start[1], dest[0], dest[1]);
-    const distToStart = haversineMiles(hz.lat, hz.lon, start[0], start[1]);
-    const distToDest = haversineMiles(hz.lat, hz.lon, dest[0], dest[1]);
-    if (dist < hz.radiusMiles && distToStart > hz.radiusMiles && distToDest > hz.radiusMiles) {
-      avoidedHazards.push(hz.name);
-      // Offset waypoint north-west of hazard perimeter
-      const offsetDeg = (hz.radiusMiles + 2.5) / 69;
-      waypoints.push([hz.lat + offsetDeg * 0.75, hz.lon - offsetDeg * 0.65]);
-    }
-  }
+  const avoidedSet = new Set<string>();
 
-  waypoints.push(dest);
-
-  // Measure total route distance
-  let totalMiles = 0;
-  for (let i = 0; i < waypoints.length - 1; i++) {
-    totalMiles += haversineMiles(
-      waypoints[i][0],
-      waypoints[i][1],
-      waypoints[i + 1][0],
-      waypoints[i + 1][1]
-    );
-  }
-
-  // Auto-slice fuel pit stops if trip exceeds safe range
+  const directMiles = haversineMiles(start[0], start[1], dest[0], dest[1]);
   const selectedPitStops: PitStop[] = [];
   const maxLeg = Math.max(20, safeRangeMiles * 0.85);
 
-  if (totalMiles > maxLeg) {
+  if (directMiles > maxLeg) {
     let cursor = start;
     const usedCodes = new Set<string>();
 
@@ -288,10 +704,11 @@ export function computeSafeVfrRoute(
         .map((s) => {
           const legDist = haversineMiles(cursor[0], cursor[1], s.lat, s.lon);
           const toDest = haversineMiles(s.lat, s.lon, dest[0], dest[1]);
-          return { stop: s, legDist, toDest };
+          const efficiencyScore = legDist + toDest + (s.isFreeLanding ? 0 : 12);
+          return { stop: s, legDist, toDest, efficiencyScore };
         })
         .filter((c) => c.legDist <= maxLeg && c.toDest < remaining - 8)
-        .sort((a, b) => a.toDest - b.toDest);
+        .sort((a, b) => a.efficiencyScore - b.efficiencyScore);
 
       if (candidates.length === 0) break;
       const chosen = candidates[0];
@@ -300,7 +717,8 @@ export function computeSafeVfrRoute(
         ...chosen.stop,
         legMiles: Math.round(chosen.legDist),
         clearanceWarning:
-          aircraft.category === 'part103' && chosen.stop.code === 'KGVL'
+          (aircraft.category === 'part103' || aircraft.category === 'paramotor') &&
+          chosen.stop.code === 'KGVL'
             ? 'Stay clear of Gainesville congested area south of field.'
             : undefined,
       });
@@ -308,11 +726,27 @@ export function computeSafeVfrRoute(
     }
   }
 
-  // Rebuild ordered waypoints if pit stops were selected
-  const finalWaypoints: [number, number][] =
-    selectedPitStops.length > 0
-      ? [start, ...selectedPitStops.map((s): [number, number] => [s.lat, s.lon]), dest]
-      : waypoints;
+  const spine: [number, number][] = [
+    start,
+    ...selectedPitStops.map((s): [number, number] => [s.lat, s.lon]),
+    dest,
+  ];
+
+  const finalWaypoints: [number, number][] = [];
+  for (let i = 0; i < spine.length - 1; i++) {
+    const legPoints = routeSegmentAroundHazards(
+      spine[i],
+      spine[i + 1],
+      activeForbidden,
+      avoidedSet,
+      0
+    );
+    if (i === 0) {
+      finalWaypoints.push(...legPoints);
+    } else {
+      finalWaypoints.push(...legPoints.slice(1));
+    }
+  }
 
   let finalMiles = 0;
   for (let i = 0; i < finalWaypoints.length - 1; i++) {
@@ -332,6 +766,34 @@ export function computeSafeVfrRoute(
     totalMiles: Math.round(finalMiles),
     estimatedHours,
     selectedPitStops,
-    avoidedHazards,
+    avoidedHazards: Array.from(avoidedSet),
   };
+}
+
+export function detectAirspaceProximity(
+  lat: number,
+  lon: number,
+  aircraft: AircraftProfile,
+  alertBufferMiles = 4.0
+): ProximityAlert | null {
+  let closest: ProximityAlert | null = null;
+
+  for (const zone of STARTER_HAZARD_ZONES) {
+    const distCenter = haversineMiles(lat, lon, zone.lat, zone.lon);
+    const distEdge = Number((distCenter - zone.radiusMiles).toFixed(1));
+    if (distEdge <= alertBufferMiles) {
+      const permission = evaluateAirspacePermission(zone, aircraft);
+      const alert: ProximityAlert = {
+        zone,
+        distanceToEdgeMiles: Math.max(0, distEdge),
+        inside: distEdge <= 0,
+        permission,
+      };
+      if (!closest || distEdge < closest.distanceToEdgeMiles) {
+        closest = alert;
+      }
+    }
+  }
+
+  return closest;
 }
