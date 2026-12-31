@@ -1,11 +1,16 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   ChevronDown,
+  Compass,
+  Download,
+  Eye,
+  FileText,
   Fuel,
   Gauge,
   Layers,
+  LocateFixed,
   MapPin,
   Moon,
   Navigation,
@@ -18,9 +23,11 @@ import {
   Sun,
   Volume2,
   VolumeX,
+  WifiOff,
   Wind,
   Wrench,
 } from 'lucide-react';
+import type { FeedVerificationStatus } from '../lib/liveFeeds';
 import {
   degreesToCardinal,
   formatDurationCompact,
@@ -37,8 +44,12 @@ export interface TelemetryState {
   groundSpeedKts: number;
   altitudeMslFt: number;
   altitudeAglFt: number;
+  terrainElevationFt: number;
   glideRadiusMiles: number;
   headingDeg: number;
+  headingRefLabel: 'MAG' | 'TRUE';
+  magneticVariationLabel: string;
+  windCorrectionAngleDeg: number;
   windSpeedKts: number;
   windDirDeg: number;
   windComponents: WindComponents;
@@ -57,6 +68,11 @@ export interface TelemetryState {
   nextPitStopCode: string;
   nextPitStopDistMi: number;
   dataFreshness: 'FRESH' | 'AGING' | 'STALE';
+  feedStatus: FeedVerificationStatus;
+  feedStatusNote: string;
+  isOffline: boolean;
+  offlineCacheLabel: string | null;
+  gpsStatus: 'live' | 'paused' | 'denied';
   activeAlert: {
     level: 'CAUTION' | 'DANGER';
     kind: 'MOUNTAIN_ROTOR' | 'DAYLIGHT' | 'FUEL';
@@ -73,6 +89,8 @@ interface DashClusterProps {
   telemetry: TelemetryState;
   windowMode: WindowMode;
   theme: 'day' | 'night';
+  nightHighContrast: boolean;
+  gpsEnabled: boolean;
   proLayer: boolean;
   beginnerEasyLabels: boolean;
   showGlideRing: boolean;
@@ -80,8 +98,11 @@ interface DashClusterProps {
   autoDivertLowFuel: boolean;
   avoidControlledAirspace: boolean;
   emergencyDirectionsEnabled: boolean;
+  useMagneticHeading: boolean;
   audioAlertsEnabled: boolean;
   onToggleTheme: () => void;
+  onToggleNightHighContrast: () => void;
+  onToggleGps: () => void;
   onTogglePro: () => void;
   onToggleBeginnerLabels: () => void;
   onToggleGlideRing: () => void;
@@ -89,7 +110,10 @@ interface DashClusterProps {
   onToggleAutoDivertLowFuel: () => void;
   onToggleAvoidControlledAirspace: () => void;
   onToggleEmergencyDirections: () => void;
+  onToggleMagneticHeading: () => void;
   onToggleAudioAlerts: () => void;
+  onCacheRouteOffline: () => void;
+  onOpenSupportModal: () => void;
   onWindowModeChange: (mode: WindowMode) => void;
   onOpenHangar: () => void;
   onOpenPreflight: () => void;
@@ -100,7 +124,7 @@ interface DashClusterProps {
   onTapRefueled: () => void;
 }
 
-export function DashCluster({
+export const DashCluster = memo(function DashCluster({
   aircraftName,
   aircraftCategory,
   flightMode,
@@ -108,6 +132,8 @@ export function DashCluster({
   telemetry,
   windowMode,
   theme,
+  nightHighContrast,
+  gpsEnabled,
   proLayer,
   beginnerEasyLabels,
   showGlideRing,
@@ -115,8 +141,11 @@ export function DashCluster({
   autoDivertLowFuel,
   avoidControlledAirspace,
   emergencyDirectionsEnabled,
+  useMagneticHeading,
   audioAlertsEnabled,
   onToggleTheme,
+  onToggleNightHighContrast,
+  onToggleGps,
   onTogglePro,
   onToggleBeginnerLabels,
   onToggleGlideRing,
@@ -124,7 +153,10 @@ export function DashCluster({
   onToggleAutoDivertLowFuel,
   onToggleAvoidControlledAirspace,
   onToggleEmergencyDirections,
+  onToggleMagneticHeading,
   onToggleAudioAlerts,
+  onCacheRouteOffline,
+  onOpenSupportModal,
   onWindowModeChange,
   onOpenHangar,
   onOpenPreflight,
@@ -447,8 +479,37 @@ export function DashCluster({
                 </button>
 
                 <div className="pt-1 border-t border-[var(--border-bezel)]/30 text-[10px] font-display font-bold uppercase opacity-70 tracking-wider">
-                  COCKPIT DISPLAY
+                  COCKPIT DISPLAY &amp; OFFLINE
                 </div>
+
+                <button
+                  onClick={onToggleMagneticHeading}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Compass className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                    Heading ({telemetry.magneticVariationLabel})
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--tower-teal)] text-white text-[10px] font-mono">
+                    {useMagneticHeading ? 'MAG' : 'TRUE'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    onCacheRouteOffline();
+                    setToolsOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Download className="w-3.5 h-3.5 text-[var(--radar-green)] shrink-0" />
+                    Cache Route Offline
+                  </span>
+                  <span className="text-[10px] font-mono opacity-80">
+                    {telemetry.offlineCacheLabel ?? 'SAVE'}
+                  </span>
+                </button>
 
                 <button
                   onClick={onToggleBeginnerLabels}
@@ -472,6 +533,48 @@ export function DashCluster({
                     {theme === 'day' ? 'Night Cockpit' : 'Day Cockpit'}
                   </span>
                   <span className="text-[10px] opacity-70 uppercase">{theme}</span>
+                </button>
+
+                <button
+                  onClick={onToggleNightHighContrast}
+                  title="Boost dark basemap roads/labels & neon aviation overlay contrast in Night Mode"
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Eye className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
+                    Night Map High-Contrast
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      nightHighContrast
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {nightHighContrast ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={onToggleGps}
+                  title="Toggle foreground GPS location tracking (off in Test Flight simulator)"
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <LocateFixed className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                    Live GPS Tracking
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase ${
+                      telemetry.gpsStatus === 'denied'
+                        ? 'bg-[var(--aviation-red)] text-white'
+                        : gpsEnabled
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {telemetry.gpsStatus === 'denied' ? 'DENIED' : gpsEnabled ? 'ON' : 'OFF'}
+                  </span>
                 </button>
 
                 <button
@@ -500,6 +603,19 @@ export function DashCluster({
 
                 <button
                   onClick={() => {
+                    onOpenSupportModal();
+                    setToolsOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                    Report Bug · Legal · Delete Data
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
                     onOpenGuide();
                     setToolsOpen(false);
                   }}
@@ -510,6 +626,10 @@ export function DashCluster({
                     FAA Part 103 Quick Guide
                   </span>
                 </button>
+
+                <div className="px-2 py-1 rounded bg-black/5 text-[10px] font-mono opacity-75">
+                  Battery/Heat Guard: Real-flight GPS throttled to 1Hz
+                </div>
 
                 <div className="pt-1 border-t border-[var(--border-bezel)]/30">
                   <div className="text-[10px] font-display font-bold uppercase opacity-70 mb-1">
@@ -566,6 +686,29 @@ export function DashCluster({
         </div>
       )}
 
+      {/* Persistent Unverified / Offline Airspace & TFR Warning Banner (Never treat empty feed as All Clear!) */}
+      {(telemetry.isOffline || telemetry.feedStatus !== 'VERIFIED_LIVE') && (
+        <div
+          className={`px-2.5 py-1 rounded-lg border border-[var(--border-bezel)] text-[11px] font-mono flex flex-wrap items-center justify-between gap-2 ${
+            telemetry.isOffline
+              ? 'bg-[#b91c1c] text-white'
+              : 'bg-[#1a1e24] text-[var(--runway-yellow)]'
+          }`}
+        >
+          <span className="flex items-center gap-1.5 font-bold">
+            {telemetry.isOffline ? (
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            {telemetry.isOffline
+              ? `OFFLINE DATA (${telemetry.offlineCacheLabel ?? 'NO CACHE'}) — CHECK OFFICIAL FAA NOTAMS`
+              : 'UNVERIFIED AIRSPACE / TFR FEED — CHECK OFFICIAL FAA NOTAMS BEFORE FLIGHT'}
+          </span>
+          <span className="text-[10px] opacity-85 truncate max-w-md">{telemetry.feedStatusNote}</span>
+        </div>
+      )}
+
       {/* Row 2: Glanceable Split-Flap Telemetry Strip */}
       <div
         className={`grid gap-1.5 ${
@@ -583,7 +726,8 @@ export function DashCluster({
                 {beginnerEasyLabels ? 'SPEED' : 'GROUND SPEED'}
               </span>
               <span>
-                {headingCardinal} {telemetry.headingDeg.toString().padStart(3, '0')}°
+                {headingCardinal} {telemetry.headingDeg.toString().padStart(3, '0')}°{' '}
+                {telemetry.headingRefLabel}
               </span>
             </div>
             <div className="flex items-baseline justify-between">
@@ -595,7 +739,10 @@ export function DashCluster({
               </span>
             </div>
             <div className="text-[10px] opacity-80 truncate">
-              {telemetry.distanceToDestMi} MI LEFT · ETA {formatDurationCompact(telemetry.etaMinutes)}
+              {telemetry.distanceToDestMi} MI · ETA {formatDurationCompact(telemetry.etaMinutes)}
+              {Math.abs(telemetry.windCorrectionAngleDeg) >= 3
+                ? ` · WCA ${telemetry.windCorrectionAngleDeg > 0 ? '+' : ''}${telemetry.windCorrectionAngleDeg}°`
+                : ''}
             </div>
           </div>
         )}
@@ -604,7 +751,9 @@ export function DashCluster({
         <div className="split-flap px-2.5 py-1.5 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[10px] opacity-75">
             <span>{beginnerEasyLabels ? 'HEIGHT ABOVE GROUND' : 'ALTITUDE AGL'}</span>
-            <span className="font-mono">MSL {telemetry.altitudeMslFt} FT</span>
+            <span className="font-mono">
+              MSL {telemetry.altitudeMslFt} · GND {telemetry.terrainElevationFt}
+            </span>
           </div>
           <div className="flex items-baseline justify-between">
             <span className="text-lg sm:text-xl font-bold tracking-tight">
@@ -617,7 +766,7 @@ export function DashCluster({
           <div className="text-[10px] opacity-75 truncate">
             {flightMode === 'travel'
               ? `NEAREST SAFE LZ: ${telemetry.nextPitStopCode} (${telemetry.nextPitStopDistMi} MI)`
-              : `CRUISE ${telemetry.groundSpeedMph} MPH · HDG ${headingCardinal} ${telemetry.headingDeg}°`}
+              : `CRUISE ${telemetry.groundSpeedMph} MPH · HDG ${headingCardinal} ${telemetry.headingDeg}° ${telemetry.headingRefLabel}`}
           </div>
         </div>
 
@@ -715,14 +864,22 @@ export function DashCluster({
           <div className="text-[10px] truncate">
             {telemetry.etaPastSunset ? (
               <span className="text-[#ff5c5c] font-bold">WARN: ETA LANDS PAST SUNSET!</span>
+            ) : telemetry.daylight.requiresUncontrolledForTwilight ? (
+              <span className="text-[var(--runway-yellow)] font-bold">
+                TWILIGHT: UNCONTROLLED ONLY (§ 103.11)
+              </span>
+            ) : telemetry.daylight.isLegalNow && !telemetry.daylight.isPart103DaylightRestricted && telemetry.daylight.shortLabel === 'SUNRISE' ? (
+              <span className="text-[var(--runway-yellow)] font-bold">
+                NIGHT VFR — 91.205 LIGHTS REQ
+              </span>
             ) : telemetry.daylight.isLegalNow ? (
               <span className="opacity-75">LEGAL DAYLIGHT WINDOW</span>
             ) : (
-              <span className="text-[#ff5c5c] font-bold">NIGHT — WAIT FOR SUNRISE</span>
+              <span className="text-[#ff5c5c] font-bold">NIGHT — ILLEGAL FOR PART 103</span>
             )}
           </div>
         </div>
       </div>
     </header>
   );
-}
+});

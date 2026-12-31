@@ -13,6 +13,8 @@ import type { PitStop } from '../lib/flightRouter';
 interface EmergencyDivertModalProps {
   aircraft: AircraftProfile;
   isSimulating: boolean;
+  useMagneticHeading: boolean;
+  glideRadiusMiles: number;
   nearestSafe: {
     stop: PitStop;
     distanceMiles: number;
@@ -27,6 +29,8 @@ interface EmergencyDivertModalProps {
 export function EmergencyDivertModal({
   aircraft,
   isSimulating,
+  useMagneticHeading,
+  glideRadiusMiles,
   nearestSafe,
   emergencyDirectionsEnabled,
   onRedirectOnly,
@@ -34,6 +38,8 @@ export function EmergencyDivertModal({
   onClose,
 }: EmergencyDivertModalProps) {
   const [beaconArmed, setBeaconArmed] = useState(false);
+  const hdgUnit = useMagneticHeading ? 'MAG' : 'TRUE';
+  const withinGlide = nearestSafe.distanceMiles <= glideRadiusMiles;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3">
@@ -92,7 +98,7 @@ export function EmergencyDivertModal({
           </div>
           <div className="font-mono text-[11px] flex flex-wrap gap-x-3 gap-y-0.5">
             <span>
-              HDG <strong>{nearestSafe.headingDeg.toString().padStart(3, '0')}°</strong>
+              HDG <strong>{nearestSafe.headingDeg.toString().padStart(3, '0')}° {hdgUnit}</strong>
             </span>
             <span>
               Surface: <strong>{nearestSafe.stop.surface}</strong> ({nearestSafe.stop.runwayLengthFt} ft)
@@ -101,8 +107,21 @@ export function EmergencyDivertModal({
               CTAF: <strong>{nearestSafe.stop.ctafFreq}</strong>
             </span>
           </div>
-          <div className="text-[11px] text-[var(--radar-green)] font-mono font-bold">
-            {nearestSafe.stop.landingFeeNote}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+            <span className="text-[11px] text-[var(--radar-green)] font-mono font-bold">
+              {nearestSafe.stop.landingFeeNote}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                withinGlide
+                  ? 'bg-[var(--radar-green)] text-white'
+                  : 'bg-[#f59e0b] text-[#111317]'
+              }`}
+            >
+              {withinGlide
+                ? `IN ENGINE-OUT GLIDE (${glideRadiusMiles} MI)`
+                : `OUTSIDE GLIDE (${glideRadiusMiles} MI) — POWER REQ`}
+            </span>
           </div>
         </div>
 
@@ -114,7 +133,7 @@ export function EmergencyDivertModal({
             <p className="text-[11px] leading-snug opacity-95">
               1. Pitch immediately for best glide speed and keep wings level. 2. Turn toward{' '}
               <strong>
-                HDG {nearestSafe.headingDeg.toString().padStart(3, '0')}° ({nearestSafe.stop.code})
+                HDG {nearestSafe.headingDeg.toString().padStart(3, '0')}° {hdgUnit} ({nearestSafe.stop.code})
               </strong>{' '}
               or the nearest clear field inside your green glide ring. 3. Tune handheld radio to{' '}
               <strong>121.5 MHz</strong> or <strong>{nearestSafe.stop.ctafFreq}</strong> once

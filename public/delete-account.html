@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlapMaps — Account &amp; Data Deletion</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #f3ede0;
+      color: #111317;
+      margin: 0;
+      padding: 24px 16px;
+      line-height: 1.6;
+    }
+    .card {
+      max-width: 680px;
+      margin: 0 auto;
+      background: #fffdf7;
+      border: 2px solid #1b1f24;
+      border-radius: 14px;
+      padding: 28px;
+      box-shadow: 0 4px 0 #1b1f24;
+    }
+    h1 { margin-top: 0; text-transform: uppercase; font-size: 1.4rem; }
+    h2 { margin-top: 1.4rem; font-size: 1rem; text-transform: uppercase; color: #0e5a6d; }
+    button {
+      background: #d9381e;
+      color: #fff;
+      border: 2px solid #1b1f24;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 0.92rem;
+    }
+    button:hover { filter: brightness(1.08); }
+    #status {
+      margin-top: 12px;
+      font-family: monospace;
+      font-size: 0.9rem;
+      color: #16803c;
+      font-weight: 700;
+    }
+    a { color: #0e5a6d; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FlapMaps Account &amp; Data Deletion</h1>
+    <p>
+      Use this page to delete all data stored by FlapMaps on this device or to request deletion of any cloud records
+      associated with your pilot profile or submitted reports.
+    </p>
+
+    <h2>Option 1: Instant Local Data Wipe (This Device)</h2>
+    <p>
+      Clears all saved FlapMaps preferences, Hangar aircraft settings, multi-flight fuel calibrations, offline route
+      caches, hidden pins, and Terms acceptance flags stored in your browser.
+    </p>
+    <button id="wipeBtn" type="button">Wipe All Local FlapMaps Data Now</button>
+    <div id="status"></div>
+
+    <h2>Option 2: Cloud / Account Record Deletion Request</h2>
+    <p>
+      Temporary Pilot Pins automatically expire and purge after 6 hours. If you have created an account or want any
+      submitted bug reports, pin reports, or Terms acceptance logs removed from our cloud database, email our support
+      desk with your account email or device acceptance ID and we will complete deletion within 7 business days:
+    </p>
+    <p>
+      <strong>Email:</strong>
+      <a href="mailto:support@flapmaps.app?subject=FlapMaps%20Data%20Deletion%20Request">support@flapmaps.app</a>
+    </p>
+
+    <p style="margin-top: 24px;">
+      <a href="/privacy.html">Privacy Policy</a> &middot;
+      <a href="/terms.html">Terms of Service</a> &middot;
+      <a href="/">Return to FlapMaps</a>
+    </p>
+  </div>
+
+  <script>
+    document.getElementById('wipeBtn').addEventListener('click', function () {
+      if (!confirm('Delete all local FlapMaps settings, fuel calibrations, and cached routes on this device?')) {
+        return;
+      }
+      var removed = 0;
+      Object.keys(localStorage).forEach(function (key) {
+        if (key.indexOf('flapmaps_') === 0) {
+          localStorage.removeItem(key);
+          removed += 1;
+        }
+      });
+      document.getElementById('status').textContent =
+        'Done — removed ' + removed + ' local FlapMaps storage entries from this device.';
+    });
+  </script>
+</body>
+</html>

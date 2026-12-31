@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Fuel,
   MapPin,
   Navigation,
@@ -30,7 +31,12 @@ import { FuelCalibrationModal } from './components/FuelCalibrationModal';
 import { HangarModal } from './components/HangarModal';
 import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
 import { Part103GuideModal } from './components/Part103GuideModal';
+import { PinReportModal, type PinModerationReason } from './components/PinReportModal';
 import { PreflightModal } from './components/PreflightModal';
+import {
+  SupportAndDataModal,
+  type BugReportCategory,
+} from './components/SupportAndDataModal';
 import {
   type AircraftProfile,
   type FuelCalibrationStore,
@@ -39,6 +45,7 @@ import {
   assessMountainWindHazard,
   calculateFuelAndRange,
   calculateGlideRadiusMiles,
+  calculateWindCorrectedGroundspeed,
   getAircraftFuelCalibration,
   getDaylightStatus,
   getWindComponents,
@@ -50,14 +57,37 @@ import {
   STARTER_PIT_STOPS,
   type PitStop,
   bearingDegrees,
+  type SafeRouteResult,
   computeSafeVfrRoute,
   detectAirspaceProximity,
+  detectLiveTfrProximity,
   findNearestSafeLandingForCraft,
   haversineMiles,
   isLandingSpotSuitableForCraft,
+  routeCrossesLiveTfrs,
   samplePolylineAtDistance,
   snapToSafestFreeLanding,
 } from './lib/flightRouter';
+import {
+  type FeedVerificationStatus,
+  fetchLiveAirspaceAndTfrs,
+  fetchLiveWeatherAndTerrain,
+  fetchNearbyAirportsNationwide,
+  formatMagneticVariation,
+  trueToMagneticDeg,
+} from './lib/liveFeeds';
+import {
+  type TermsAcceptanceRecord,
+  addHiddenPinId,
+  clearAllLocalFlapMapsData,
+  formatCacheAgeLabel,
+  getOrCreateDeviceId,
+  loadHiddenPinIds,
+  loadOfflineRouteCache,
+  loadTermsAcceptance,
+  saveOfflineRouteCache,
+  saveTermsAcceptance,
+} from './lib/offlineCache';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import { playCockpitAlertTone, speakCockpitMessage } from './utils/audioAlerts';
 
@@ -89,8 +119,12 @@ const PILOT_REPORT_META: Record<PilotReportType, { title: string; notes: string 
 };
 
 export default function App() {
-  const [acceptedLegal, setAcceptedLegal] = useState(
-    () => localStorage.getItem('flapmaps_legal') === '1'
+  const [termsRecord, setTermsRecord] = useState<TermsAcceptanceRecord | null>(() =>
+    loadTermsAcceptance()
+  );
+  const acceptedLegal = Boolean(termsRecord);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && !navigator.onLine
   );
   const [theme, setTheme] = useState<'day' | 'night'>('day');
   const [windowMode, setWindowMode] = useState<WindowMode>('full');
@@ -111,6 +145,9 @@ export default function App() {
   const [emergencyDirectionsEnabled, setEmergencyDirectionsEnabled] = useState<boolean>(
     () => localStorage.getItem('flapmaps_emergency_dirs') !== '0'
   );
+  const [useMagneticHeading, setUseMagneticHeading] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_magnetic_hdg') !== '0'
+  );
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(
     () => localStorage.getItem('flapmaps_audio') !== '0'
   );
@@ -120,6 +157,13 @@ export default function App() {
   const [showGlideRing, setShowGlideRing] = useState<boolean>(
     () => localStorage.getItem('flapmaps_glide_ring') !== '0'
   );
+  const [nightHighContrast, setNightHighContrast] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_night_hc') !== '0'
+  );
+  const [gpsEnabled, setGpsEnabled] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_gps_enabled') !== '0'
+  );
+  const [gpsStatus, setGpsStatus] = useState<'live' | 'paused' | 'denied'>('paused');
 
   const [aircraft, setAircraft] = useState<AircraftProfile>(STARTER_AIRCRAFT[0]);
   const [fuelCalStore, setFuelCalStore] = useState<FuelCalibrationStore>(() =>
@@ -144,6 +188,7 @@ export default function App() {
     null
   );
   const [activeRemainingMiles, setActiveRemainingMiles] = useState<number | null>(null);
+  const [routeRevision, setRouteRevision] = useState<number>(0);
 
   // 5-second auto-dismissing Map Alert Toast
   const [mapToast, setMapToast] = useState<MapToastAlert | null>(null);
@@ -151,6 +196,7 @@ export default function App() {
   const lastAlertKeyRef = useRef<Record<string, number>>({});
   const lowFuelAlertedRef = useRef(false);
   const criticalFuelAlertedRef = useRef(false);
+  const lastPinDropMsRef = useRef<number>(0);
   const positionRef = useRef<[number, number]>(position);
   positionRef.current = position;
 
@@ -168,6 +214,9 @@ export default function App() {
   const [showPreflight, setShowPreflight] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [showSupportModal, setShowSupportModal] = useState(false);
+  const [reportingPin, setReportingPin] = useState<CommunityPin | null>(null);
+  const [hiddenPinIds, setHiddenPinIds] = useState<string[]>(() => loadHiddenPinIds());
   const [fuelCalPrompt, setFuelCalPrompt] = useState<{
     wasSimFlight: boolean;
     startFuelGal: number;
@@ -181,7 +230,17 @@ export default function App() {
   const flightWasSimRef = useRef<boolean>(false);
 
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
-  const [dataFreshness, setDataFreshness] = useState<'FRESH' | 'AGING' | 'STALE'>('FRESH');
+  const [liveTfrs, setLiveTfrs] = useState<GeoJSON.FeatureCollection | null>(null);
+  const [discoveredAirports, setDiscoveredAirports] = useState<PitStop[]>([]);
+  const [feedStatus, setFeedStatus] = useState<FeedVerificationStatus>('UNVERIFIED_OFFLINE');
+  const [feedStatusNote, setFeedStatusNote] = useState<string>(
+    'Checking live FAA airspace & TFR feeds — do not treat map as all clear.'
+  );
+  const [weatherSourceLabel, setWeatherSourceLabel] = useState<string>('Starter preset');
+  const [offlineCachedAtIso, setOfflineCachedAtIso] = useState<string | null>(
+    () => loadOfflineRouteCache()?.cachedAtIso ?? null
+  );
+  const [dataFreshness, setDataFreshness] = useState<'FRESH' | 'AGING' | 'STALE'>('AGING');
 
   const [weather, setWeather] = useState<WeatherConditions>({
     tempC: 19,
@@ -276,6 +335,39 @@ export default function App() {
   }, [emergencyDirectionsEnabled]);
 
   useEffect(() => {
+    localStorage.setItem('flapmaps_magnetic_hdg', useMagneticHeading ? '1' : '0');
+  }, [useMagneticHeading]);
+
+  // Track browser online/offline transitions & restore cached offline corridor automatically
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => {
+      setIsOffline(true);
+      const cached = loadOfflineRouteCache();
+      if (cached) {
+        setOfflineCachedAtIso(cached.cachedAtIso);
+        if (cached.airports.length > 0) setDiscoveredAirports(cached.airports);
+        if (cached.airspaceGeoJson) setLiveAirspace(cached.airspaceGeoJson);
+        if (cached.tfrGeoJson) setLiveTfrs(cached.tfrGeoJson);
+        setWeather(cached.weather);
+        setWeatherSourceLabel(`Offline Cache (${formatCacheAgeLabel(cached.cachedAtIso)})`);
+        setFeedStatus('CACHED_OFFLINE');
+        setFeedStatusNote('Offline mode — displaying cached corridor snapshot. Verify official FAA NOTAMs.');
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    if (!navigator.onLine) {
+      onOffline();
+    }
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem('flapmaps_audio', audioAlertsEnabled ? '1' : '0');
   }, [audioAlertsEnabled]);
 
@@ -286,6 +378,14 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('flapmaps_glide_ring', showGlideRing ? '1' : '0');
   }, [showGlideRing]);
+
+  useEffect(() => {
+    localStorage.setItem('flapmaps_night_hc', nightHighContrast ? '1' : '0');
+  }, [nightHighContrast]);
+
+  useEffect(() => {
+    localStorage.setItem('flapmaps_gps_enabled', gpsEnabled ? '1' : '0');
+  }, [gpsEnabled]);
 
   // Keep device screen awake while actively flying in Travel Mode
   useEffect(() => {
@@ -312,12 +412,23 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Live GPS tracking (paused while desktop simulator runs)
+  // Live GPS tracking — gated behind legal acceptance + explicit GPS toggle, throttled to ~1Hz for battery/heat safety
   const prevGpsPosRef = useRef<[number, number] | null>(null);
+  const lastGpsCommitMsRef = useRef<number>(0);
   useEffect(() => {
-    if (isSimulating || !navigator.geolocation) return;
+    if (!acceptedLegal || !gpsEnabled || isSimulating || !navigator.geolocation) {
+      if (gpsStatus !== 'denied' || !gpsEnabled) {
+        setGpsStatus('paused');
+      }
+      return;
+    }
     const id = navigator.geolocation.watchPosition(
       (pos) => {
+        setGpsStatus('live');
+        const nowMs = Date.now();
+        if (nowMs - lastGpsCommitMsRef.current < 950) return;
+        lastGpsCommitMsRef.current = nowMs;
+
         const next: [number, number] = [pos.coords.latitude, pos.coords.longitude];
         if (flightMode === 'travel' && prevGpsPosRef.current) {
           const stepMi = haversineMiles(
@@ -341,11 +452,15 @@ export default function App() {
           setLiveAltAglFt(Math.max(0, msl - weather.fieldElevationFt));
         }
       },
-      () => {},
-      { enableHighAccuracy: true, maximumAge: 5000 }
+      (err) => {
+        if (err.code === 1) {
+          setGpsStatus('denied');
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 3000 }
     );
     return () => navigator.geolocation.clearWatch(id);
-  }, [isSimulating, flightMode, weather.fieldElevationFt]);
+  }, [acceptedLegal, gpsEnabled, isSimulating, flightMode, weather.fieldElevationFt]);
 
   // Load community pins from Supabase
   useEffect(() => {
@@ -358,21 +473,90 @@ export default function App() {
       });
   }, []);
 
-  // Fetch live FAA ADDS airspace
+  // Live Weather, Terrain Elevation under aircraft, Airspace/TFR verification, & Nationwide Airfield discovery
+  const lastFeedFetchPosRef = useRef<[number, number] | null>(null);
+  const lastFeedFetchMsRef = useRef<number>(0);
+
   useEffect(() => {
+    if (isOffline) return;
     const [lat, lon] = position;
-    fetch(
-      `/api/flight-data?type=airspace&minLon=${lon - 1.5}&minLat=${lat - 1.5}&maxLon=${lon + 1.5}&maxLat=${lat + 1.5}`
-    )
-      .then((r) => (r.ok ? r.json() : null))
-      .then((json) => {
-        if (json?.data?.features) {
-          setLiveAirspace(json.data);
-          setDataFreshness('FRESH');
+    const nowMs = Date.now();
+    const movedMi = lastFeedFetchPosRef.current
+      ? haversineMiles(lastFeedFetchPosRef.current[0], lastFeedFetchPosRef.current[1], lat, lon)
+      : Infinity;
+
+    // Fetch immediately on startup, then only when moving >= 15 mi or every 3 minutes
+    if (movedMi < 15 && nowMs - lastFeedFetchMsRef.current < 180000) {
+      return;
+    }
+
+    lastFeedFetchPosRef.current = [lat, lon];
+    lastFeedFetchMsRef.current = nowMs;
+
+    let cancelled = false;
+
+    fetchLiveWeatherAndTerrain(lat, lon).then((res) => {
+      if (cancelled || !res) return;
+      setWeather(res.weather);
+      setWeatherSourceLabel(
+        `Live (${new Date(res.fetchedAtIso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
+      );
+      setLiveAltMslFt(res.terrainElevationFt + liveAltAglFt);
+    });
+
+    fetchLiveAirspaceAndTfrs(lat, lon).then((res) => {
+      if (cancelled) return;
+      if (res.airspace) setLiveAirspace(res.airspace);
+      if (res.tfrs) setLiveTfrs(res.tfrs);
+      setFeedStatus(res.status);
+      setFeedStatusNote(res.statusNote);
+      setDataFreshness(res.status === 'VERIFIED_LIVE' ? 'FRESH' : 'AGING');
+    });
+
+    fetchNearbyAirportsNationwide(lat, lon, 45).then((found) => {
+      if (cancelled || found.length === 0) return;
+      setDiscoveredAirports((prev) => {
+        const byCode = new Map<string, PitStop>();
+        for (const s of [...prev, ...found]) {
+          byCode.set(s.code, s);
         }
-      })
-      .catch(() => setDataFreshness('AGING'));
-  }, []);
+        return Array.from(byCode.values());
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [position, isOffline]);
+
+  // Combined nationwide + starter landing fields (starter entries take priority for rich curated notes)
+  const mergedAirports = useMemo(() => {
+    const byCode = new Map<string, PitStop>();
+    for (const s of STARTER_PIT_STOPS) {
+      byCode.set(s.code, s);
+    }
+    for (const s of discoveredAirports) {
+      if (byCode.has(s.code)) continue;
+      // Avoid duplicate markers within 0.6 mi of an existing curated field
+      const duplicateNearby = STARTER_PIT_STOPS.some(
+        (cur) => haversineMiles(cur.lat, cur.lon, s.lat, s.lon) < 0.6
+      );
+      if (!duplicateNearby) {
+        byCode.set(s.code, s);
+      }
+    }
+    return Array.from(byCode.values());
+  }, [discoveredAirports]);
+
+  const visiblePins = useMemo(
+    () => pins.filter((p) => !hiddenPinIds.includes(p.id)),
+    [pins, hiddenPinIds]
+  );
+
+  const offlineCacheLabel = useMemo(
+    () => (offlineCachedAtIso ? formatCacheAgeLabel(offlineCachedAtIso) : null),
+    [offlineCachedAtIso, clockNow]
+  );
 
   const effectiveAvoidControlled =
     aircraft.category === 'part103' || aircraft.category === 'paramotor'
@@ -384,8 +568,30 @@ export default function App() {
     [fuelCalStore, aircraft.id]
   );
 
-  const cruiseMph = Math.round(aircraft.cruiseSpeedKts * 1.15078);
-  const groundSpeedMph = isSimulating ? cruiseMph : (liveGpsSpeedMph ?? cruiseMph);
+  // True course along active leg for E6B wind-triangle groundspeed calculation
+  const referenceCourseTrueDeg = useMemo(() => {
+    if (isSimulating && simActiveHeading !== null) return simActiveHeading;
+    if (divertTarget) {
+      return bearingDegrees(position[0], position[1], divertTarget[0], divertTarget[1]);
+    }
+    return bearingDegrees(position[0], position[1], destination[0], destination[1]);
+  }, [isSimulating, simActiveHeading, divertTarget, position, destination]);
+
+  const windTriangle = useMemo(
+    () =>
+      calculateWindCorrectedGroundspeed(
+        aircraft.cruiseSpeedKts,
+        weather.windSpeedKts,
+        weather.windDirectionDeg,
+        referenceCourseTrueDeg
+      ),
+    [aircraft.cruiseSpeedKts, weather.windSpeedKts, weather.windDirectionDeg, referenceCourseTrueDeg]
+  );
+
+  const windCorrectedGsMph = windTriangle.groundSpeedMph;
+  const groundSpeedMph = isSimulating
+    ? windCorrectedGsMph
+    : (liveGpsSpeedMph ?? windCorrectedGsMph);
   const groundSpeedKts = Math.round(groundSpeedMph / 1.15078);
 
   const fuelCalc = useMemo(
@@ -403,27 +609,34 @@ export default function App() {
     [aircraft, weather]
   );
 
-  // Planning route (frozen into lockedRouteWaypoints when actively flying so the route never clips/jumps!)
-  const plannedRoute = useMemo(
-    () =>
-      computeSafeVfrRoute(
-        position,
-        destination,
-        aircraft,
-        fuelCalc.safeRangeMiles,
-        true,
-        effectiveAvoidControlled,
-        manualPitStops
-      ),
-    [
+  // PERF: Cache planning route & NEVER recompute multi-pass tangent-arc routing during active flight ticks!
+  const lastPlannedRouteRef = useRef<SafeRouteResult | null>(null);
+  const plannedRoute = useMemo(() => {
+    if (flightMode === 'travel' && lastPlannedRouteRef.current) {
+      return lastPlannedRouteRef.current;
+    }
+    const next = computeSafeVfrRoute(
       position,
       destination,
       aircraft,
       fuelCalc.safeRangeMiles,
+      true,
       effectiveAvoidControlled,
       manualPitStops,
-    ]
-  );
+      mergedAirports
+    );
+    lastPlannedRouteRef.current = next;
+    return next;
+  }, [
+    flightMode,
+    position,
+    destination,
+    aircraft,
+    fuelCalc.safeRangeMiles,
+    effectiveAvoidControlled,
+    manualPitStops,
+    mergedAirports,
+  ]);
 
   const displayedRouteWaypoints = useMemo(() => {
     if (flightMode === 'travel' && activeRemainingWaypoints && activeRemainingWaypoints.length >= 2) {
@@ -435,17 +648,39 @@ export default function App() {
     return plannedRoute.waypoints;
   }, [flightMode, activeRemainingWaypoints, lockedRouteWaypoints, plannedRoute.waypoints]);
 
-  // Live Airspace Proximity Monitor (5.5-second auto-dismissing map alert + Emergency Directions)
+  // Check whether the active/planned route crosses any live FAA TFR polygons
+  const activeTfrHits = useMemo(
+    () => routeCrossesLiveTfrs(displayedRouteWaypoints, liveTfrs, 1.0),
+    [displayedRouteWaypoints, liveTfrs]
+  );
+
+  // Virtual fuel meter countdown during real GPS flight (non-simulator Travel Mode)
+  const liveBurnGphRef = useRef<number>(fuelCalc.adjustedGph);
+  liveBurnGphRef.current = fuelCalc.adjustedGph;
+  useEffect(() => {
+    if (flightMode !== 'travel' || isSimulating) return;
+    const timer = window.setInterval(() => {
+      const burnGal = (liveBurnGphRef.current / 3600) * 2;
+      setFuelRemainingGal((gal) => Math.max(0, Number((gal - burnGal).toFixed(4))));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [flightMode, isSimulating]);
+
+  // Live Airspace & FAA TFR Proximity Monitor (5.5-second auto-dismissing map alert + Emergency Directions)
   useEffect(() => {
     if (flightMode !== 'travel' && !isSimulating) return;
 
-    const prox = detectAirspaceProximity(
-      position[0],
-      position[1],
-      aircraft,
-      effectiveAvoidControlled,
-      4.0
-    );
+    // Live FAA TFR polygons take highest safety priority!
+    const tfrProx = detectLiveTfrProximity(position[0], position[1], liveTfrs, aircraft, 4.0);
+    const prox =
+      tfrProx ??
+      detectAirspaceProximity(
+        position[0],
+        position[1],
+        aircraft,
+        effectiveAvoidControlled,
+        4.0
+      );
     if (!prox) return;
 
     const alertKey = `${prox.zone.id}:${prox.inside ? 'in' : 'near'}:${aircraft.category}`;
@@ -479,7 +714,7 @@ export default function App() {
       spoken,
       5500
     );
-  }, [position, aircraft, effectiveAvoidControlled, flightMode, isSimulating, showTimedMapToast]);
+  }, [position, aircraft, effectiveAvoidControlled, liveTfrs, flightMode, isSimulating, showTimedMapToast]);
 
   // Low-Fuel Alert (<= 20%) + Optional Auto-Direct to Closest Safe Landing Spot + Critical Fuel (<= 10%)
   useEffect(() => {
@@ -501,7 +736,8 @@ export default function App() {
       curLat,
       curLon,
       aircraft,
-      effectiveAvoidControlled
+      effectiveAvoidControlled,
+      mergedAirports
     );
     const shortName = aircraft.name.split('(')[0].trim();
     const hdgStr = nearest.headingDeg.toString().padStart(3, '0');
@@ -574,6 +810,7 @@ export default function App() {
     divertTargetStop,
     aircraft,
     effectiveAvoidControlled,
+    mergedAirports,
     showTimedMapToast,
   ]);
 
@@ -583,12 +820,12 @@ export default function App() {
   const simSmoothedHeadingRef = useRef<number>(0);
   const simSpeedRef = useRef<number>(simSpeedMultiplier);
   const simAdjustedGphRef = useRef<number>(fuelCalc.adjustedGph);
-  const simCruiseMphRef = useRef<number>(cruiseMph);
+  const simGroundSpeedMphRef = useRef<number>(windCorrectedGsMph);
   const fieldElevationRef = useRef<number>(weather.fieldElevationFt);
 
   simSpeedRef.current = simSpeedMultiplier;
   simAdjustedGphRef.current = fuelCalc.adjustedGph;
-  simCruiseMphRef.current = cruiseMph;
+  simGroundSpeedMphRef.current = windCorrectedGsMph;
   fieldElevationRef.current = weather.fieldElevationFt;
 
   useEffect(() => {
@@ -596,9 +833,11 @@ export default function App() {
       return;
     }
 
-    // Lock the exact active polyline once when sim starts (or when divertTarget switches)
+    // Lock the exact active polyline once when sim starts (or when divert/pitstop route updates)
     const activeWps: [number, number][] = divertTarget
       ? [position, divertTarget]
+      : activeRemainingWaypoints && activeRemainingWaypoints.length >= 2
+      ? activeRemainingWaypoints
       : lockedRouteWaypoints && lockedRouteWaypoints.length >= 2
       ? lockedRouteWaypoints
       : plannedRoute.waypoints.length >= 2
@@ -621,17 +860,21 @@ export default function App() {
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastCommitTs = lastTs;
+    let pendingFuelBurn = 0;
     let altPhase = 0;
 
     const step = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
 
-      const milesStep = (Math.max(25, simCruiseMphRef.current) / 3600) * dt * simSpeedRef.current;
+      const milesStep =
+        (Math.max(8, simGroundSpeedMphRef.current) / 3600) * dt * simSpeedRef.current;
       const fuelStep = (simAdjustedGphRef.current / 3600) * dt * simSpeedRef.current;
 
       simDistTraveledRef.current += milesStep;
       flightDistanceFlownRef.current += milesStep;
+      pendingFuelBurn += fuelStep;
 
       const sample = samplePolylineAtDistance(simWaypointsRef.current, simDistTraveledRef.current);
 
@@ -641,16 +884,24 @@ export default function App() {
         (simSmoothedHeadingRef.current + delta * Math.min(1, dt * 6.5) + 360) % 360;
       simSmoothedHeadingRef.current = smoothHdg;
 
-      setPosition(sample.position);
-      setSimActiveHeading(Math.round(smoothHdg));
-      setActiveRemainingWaypoints(sample.remainingWaypoints);
-      setActiveRemainingMiles(sample.remainingMiles);
-
       altPhase += dt * 1.4;
-      const gentleAltAgl = Math.round(1050 + Math.sin(altPhase) * 45);
-      setLiveAltAglFt(gentleAltAgl);
-      setLiveAltMslFt(fieldElevationRef.current + gentleAltAgl);
-      setFuelRemainingGal((gal) => Math.max(0, Number((gal - fuelStep).toFixed(4))));
+
+      // Pace React state commits to ~30fps (33ms) — buttery smooth with half the CPU/GPU heat
+      if (sample.finished || now - lastCommitTs >= 33) {
+        lastCommitTs = now;
+        const burnChunk = pendingFuelBurn;
+        pendingFuelBurn = 0;
+
+        setPosition(sample.position);
+        setSimActiveHeading(Math.round(smoothHdg));
+        setActiveRemainingWaypoints(sample.remainingWaypoints);
+        setActiveRemainingMiles(sample.remainingMiles);
+
+        const gentleAltAgl = Math.round(1050 + Math.sin(altPhase) * 45);
+        setLiveAltAglFt(gentleAltAgl);
+        setLiveAltMslFt(fieldElevationRef.current + gentleAltAgl);
+        setFuelRemainingGal((gal) => Math.max(0, Number((gal - burnChunk).toFixed(4))));
+      }
 
       if (sample.finished) {
         setIsSimulating(false);
@@ -662,11 +913,18 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isSimulating, divertTarget]);
+  }, [isSimulating, divertTarget, routeRevision]);
 
   const daylight = useMemo(
-    () => getDaylightStatus(position[0], position[1], aircraft.has3miStrobe, clockNow),
-    [position, aircraft.has3miStrobe, clockNow]
+    () =>
+      getDaylightStatus(
+        position[0],
+        position[1],
+        aircraft.has3miStrobe,
+        clockNow,
+        aircraft.category
+      ),
+    [position, aircraft.has3miStrobe, aircraft.category, clockNow]
   );
 
   // Heading points along the ACTUAL next waypoint cleanly
@@ -685,6 +943,12 @@ export default function App() {
   const headingDeg =
     isSimulating && simActiveHeading !== null ? simActiveHeading : computedLegHeading;
 
+  const headingDisplayDeg = useMagneticHeading
+    ? trueToMagneticDeg(headingDeg, position[0], position[1])
+    : headingDeg;
+  const headingRefLabel: 'MAG' | 'TRUE' = useMagneticHeading ? 'MAG' : 'TRUE';
+  const magneticVariationLabel = formatMagneticVariation(position[0], position[1]);
+
   const distanceToDestMi = divertTarget
     ? Math.round(haversineMiles(position[0], position[1], divertTarget[0], divertTarget[1]))
     : flightMode === 'travel' && activeRemainingMiles !== null
@@ -700,14 +964,26 @@ export default function App() {
   );
 
   // Closest craft-compatible safe landing spot for telemetry & Emergency Divert Modal
-  const nearestSafeForCraft = useMemo(
-    () =>
-      findNearestSafeLandingForCraft(position[0], position[1], aircraft, effectiveAvoidControlled),
-    [position, aircraft, effectiveAvoidControlled]
-  );
+  const nearestSafeForCraft = useMemo(() => {
+    const raw = findNearestSafeLandingForCraft(
+      position[0],
+      position[1],
+      aircraft,
+      effectiveAvoidControlled,
+      mergedAirports
+    );
+    return {
+      ...raw,
+      headingDeg: useMagneticHeading
+        ? trueToMagneticDeg(raw.headingDeg, position[0], position[1])
+        : raw.headingDeg,
+    };
+  }, [position, aircraft, effectiveAvoidControlled, mergedAirports, useMagneticHeading]);
 
   const nextCueLabel = divertTarget
     ? `${divertReason === 'low_fuel' ? 'LOW FUEL DIVERT' : 'DIVERTING'} → ${divertTargetStop?.code ?? 'SAFE LZ'}`
+    : manualPitStops.length > 0 && flightMode === 'travel'
+    ? `PITSTOP → ${manualPitStops[0].code} → ${snappedLandingZone?.code ?? 'DEST'}`
     : plannedRoute.avoidedHazards.length > 0
     ? `ROUTING CLEAR OF ${plannedRoute.avoidedHazards[0].toUpperCase()}`
     : snappedLandingZone
@@ -752,8 +1028,12 @@ export default function App() {
     groundSpeedKts,
     altitudeMslFt: liveAltMslFt,
     altitudeAglFt: liveAltAglFt,
+    terrainElevationFt: weather.fieldElevationFt,
     glideRadiusMiles,
-    headingDeg,
+    headingDeg: headingDisplayDeg,
+    headingRefLabel,
+    magneticVariationLabel,
+    windCorrectionAngleDeg: windTriangle.windCorrectionAngleDeg,
     windSpeedKts: weather.windSpeedKts,
     windDirDeg: weather.windDirectionDeg,
     windComponents,
@@ -772,6 +1052,11 @@ export default function App() {
     nextPitStopCode: nearestSafeForCraft.stop.code,
     nextPitStopDistMi: Math.round(nearestSafeForCraft.distanceMiles),
     dataFreshness,
+    feedStatus,
+    feedStatusNote,
+    isOffline,
+    offlineCacheLabel,
+    gpsStatus,
     activeAlert,
   };
 
@@ -790,7 +1075,9 @@ export default function App() {
         rawLon,
         aircraft,
         autoSnapLanding,
-        effectiveAvoidControlled
+        effectiveAvoidControlled,
+        42,
+        mergedAirports
       );
       const targetCoords: [number, number] = [snap.lat, snap.lon];
       setDestination(targetCoords);
@@ -803,7 +1090,8 @@ export default function App() {
         fuelCalc.safeRangeMiles,
         true,
         effectiveAvoidControlled,
-        manualPitStops
+        manualPitStops,
+        mergedAirports
       );
 
       if (snap.snapped && snap.landingZone) {
@@ -843,6 +1131,7 @@ export default function App() {
       position,
       fuelCalc.safeRangeMiles,
       manualPitStops,
+      mergedAirports,
       showTimedMapToast,
     ]
   );
@@ -871,7 +1160,8 @@ export default function App() {
         fuelCalc.safeRangeMiles,
         true,
         effectiveAvoidControlled,
-        manualPitStops.filter((p) => p.code !== stop.code)
+        manualPitStops.filter((p) => p.code !== stop.code),
+        mergedAirports
       );
 
       const fits = isLandingSpotSuitableForCraft(stop, aircraft);
@@ -943,8 +1233,125 @@ export default function App() {
     [showTimedMapToast]
   );
 
+  // In-Flight Pitstop Action 1: Insert pitstop onto active route (Current Position -> Pitstop -> Destination)
+  const handleAddInFlightPitStop = useCallback(
+    (stop: PitStop) => {
+      const updatedStops = manualPitStops.some((p) => p.code === stop.code)
+        ? manualPitStops
+        : [...manualPitStops, stop];
+      setManualPitStops(updatedStops);
+      setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+
+      const newRoute = computeSafeVfrRoute(
+        position,
+        destination,
+        aircraft,
+        fuelCalc.safeRangeMiles,
+        true,
+        effectiveAvoidControlled,
+        updatedStops,
+        mergedAirports
+      );
+      setLockedRouteWaypoints(newRoute.waypoints);
+      setActiveRemainingWaypoints(newRoute.waypoints);
+      setActiveRemainingMiles(newRoute.totalMiles);
+      setRouteRevision((r) => r + 1);
+
+      const distToStop = haversineMiles(position[0], position[1], stop.lat, stop.lon).toFixed(1);
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'PITSTOP ADDED TO ROUTE',
+          title: `Via ${stop.code} (${distToStop} MI) → ${snappedLandingZone?.code ?? 'DEST'}`,
+          subtitle: `${stop.name} · Fuel: ${stop.fuelType} · CTAF ${stop.ctafFreq}`,
+          vehicleLine: `Updated total route: ${newRoute.totalMiles} MI · Non-emergency stop (no beacon sent).`,
+        },
+        `Pitstop added at ${stop.name}, ${Math.round(Number(distToStop))} miles ahead.`,
+        5000
+      );
+    },
+    [
+      manualPitStops,
+      position,
+      destination,
+      aircraft,
+      fuelCalc.safeRangeMiles,
+      effectiveAvoidControlled,
+      snappedLandingZone,
+      showTimedMapToast,
+    ]
+  );
+
+  // In-Flight Pitstop Action 2: Redirect directly to pitstop as non-emergency destination
+  const handleGoDirectToPitStop = useCallback(
+    (stop: PitStop) => {
+      const targetCoords: [number, number] = [stop.lat, stop.lon];
+      setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+      setManualPitStops([]);
+      setDestination(targetCoords);
+      setSnappedLandingZone(stop);
+
+      const newRoute = computeSafeVfrRoute(
+        position,
+        targetCoords,
+        aircraft,
+        fuelCalc.safeRangeMiles,
+        true,
+        effectiveAvoidControlled,
+        [],
+        mergedAirports
+      );
+      setLockedRouteWaypoints(newRoute.waypoints);
+      setActiveRemainingWaypoints(newRoute.waypoints);
+      setActiveRemainingMiles(newRoute.totalMiles);
+      setRouteRevision((r) => r + 1);
+
+      const distMi = haversineMiles(position[0], position[1], stop.lat, stop.lon).toFixed(1);
+      const rawHdg = bearingDegrees(position[0], position[1], stop.lat, stop.lon);
+      const hdg = useMagneticHeading ? trueToMagneticDeg(rawHdg, position[0], position[1]) : rawHdg;
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'DIRECT TO PITSTOP',
+          title: `HDG ${hdg.toString().padStart(3, '0')}° → ${stop.code} (${distMi} MI)`,
+          subtitle: `${stop.name} · Fuel: ${stop.fuelType} · CTAF ${stop.ctafFreq}`,
+          vehicleLine: `${stop.landingFeeNote} · Non-emergency redirect (no beacon sent).`,
+        },
+        `Direct to pitstop ${stop.name}, heading ${hdg} degrees, ${Math.round(Number(distMi))} miles away.`,
+        5000
+      );
+    },
+    [
+      position,
+      aircraft,
+      fuelCalc.safeRangeMiles,
+      effectiveAvoidControlled,
+      showTimedMapToast,
+    ]
+  );
+
   const handleSubmitPilotReport = useCallback(
     async (type: PilotReportType) => {
+      const nowMs = Date.now();
+      if (nowMs - lastPinDropMsRef.current < 10000) {
+        showTimedMapToast(
+          {
+            severity: 'caution',
+            badge: 'WAIT A MOMENT',
+            title: 'Pin Cooldown Active',
+            subtitle: 'Please wait 10 seconds between dropping Pilot Report Pins.',
+            vehicleLine: 'Prevents accidental double-taps & map clutter.',
+          },
+          undefined,
+          3000
+        );
+        return;
+      }
+      lastPinDropMsRef.current = nowMs;
       const meta = PILOT_REPORT_META[type];
       const newPin: CommunityPin = {
         id: `local-${Date.now()}`,
@@ -1157,11 +1564,13 @@ export default function App() {
       fuelCalc.safeRangeMiles,
       true,
       effectiveAvoidControlled,
-      manualPitStops
+      manualPitStops,
+      mergedAirports
     );
     setLockedRouteWaypoints(resumed.waypoints);
     setActiveRemainingWaypoints(resumed.waypoints);
     setActiveRemainingMiles(resumed.totalMiles);
+    setRouteRevision((r) => r + 1);
     showTimedMapToast(
       {
         severity: 'info',
@@ -1186,21 +1595,152 @@ export default function App() {
     }
   };
 
+  const handleAcceptTerms = useCallback(async (version: string) => {
+    const record: TermsAcceptanceRecord = {
+      version,
+      acceptedAtIso: new Date().toISOString(),
+      deviceId: getOrCreateDeviceId(),
+    };
+    saveTermsAcceptance(record);
+    setTermsRecord(record);
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.from('terms_acceptances').insert({
+          device_id: record.deviceId,
+          terms_version: record.version,
+          accepted_at: record.acceptedAtIso,
+          user_agent: navigator.userAgent.slice(0, 240),
+        });
+      } catch {
+        // Table may not be initialized yet
+      }
+    }
+  }, []);
+
+  const handleCacheRouteOffline = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const ok = saveOfflineRouteCache({
+      cachedAtIso: nowIso,
+      aircraftId: aircraft.id,
+      origin: position,
+      destination,
+      destinationStop: snappedLandingZone,
+      waypoints: displayedRouteWaypoints,
+      manualPitStops,
+      airports: mergedAirports,
+      weather,
+      terrainElevationFt: weather.fieldElevationFt,
+      airspaceGeoJson: liveAirspace,
+      tfrGeoJson: liveTfrs,
+    });
+    if (ok) {
+      setOfflineCachedAtIso(nowIso);
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'ROUTE CACHED FOR OFFLINE',
+          title: `${displayedRouteWaypoints.length} waypoints · ${mergedAirports.length} fields saved`,
+          subtitle: 'Route, CTAF frequencies, weather snapshot, & airspace saved to this device.',
+          vehicleLine: 'Available if cell service drops aloft (still check official FAA NOTAMs).',
+        },
+        undefined,
+        5000
+      );
+    }
+  }, [
+    aircraft.id,
+    position,
+    destination,
+    snappedLandingZone,
+    displayedRouteWaypoints,
+    manualPitStops,
+    mergedAirports,
+    weather,
+    liveAirspace,
+    liveTfrs,
+    showTimedMapToast,
+  ]);
+
+  const handleSubmitPinModeration = useCallback(
+    async (pin: CommunityPin, reason: PinModerationReason, details: string) => {
+      const updatedHidden = addHiddenPinId(pin.id);
+      setHiddenPinIds(updatedHidden);
+      setReportingPin(null);
+
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'PIN HIDDEN & REPORTED',
+          title: pin.title,
+          subtitle: 'Removed from your map and flagged for moderation review.',
+          vehicleLine: `Reason: ${reason.replace(/_/g, ' ')}`,
+        },
+        undefined,
+        4500
+      );
+
+      if (isSupabaseConfigured && supabase) {
+        try {
+          await supabase.from('pin_reports').insert({
+            pin_id: pin.id,
+            pin_title: pin.title,
+            reason,
+            details,
+            reporter_device_id: getOrCreateDeviceId(),
+          });
+        } catch {
+          // Table may not be initialized yet
+        }
+      }
+    },
+    [showTimedMapToast]
+  );
+
+  const handleSubmitBugReport = useCallback(
+    async (category: BugReportCategory, description: string) => {
+      if (isSupabaseConfigured && supabase) {
+        try {
+          await supabase.from('bug_reports').insert({
+            category,
+            description,
+            lat: position[0],
+            lon: position[1],
+            aircraft_name: aircraft.name,
+            app_version: 'v6',
+          });
+        } catch {
+          // Table may not be initialized yet
+        }
+      }
+    },
+    [position, aircraft.name]
+  );
+
+  const handleWipeLocalData = useCallback(() => {
+    clearAllLocalFlapMapsData();
+    setShowSupportModal(false);
+    setHiddenPinIds([]);
+    setOfflineCachedAtIso(null);
+    setFuelCalStore({});
+    setTermsRecord(null);
+  }, []);
+
   const filteredAirports = useMemo(() => {
     const q = airportQuery.trim().toLowerCase();
     if (!q) return [];
-    return STARTER_PIT_STOPS.filter(
-      (s) => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
-    ).slice(0, 5);
-  }, [airportQuery]);
+    return mergedAirports
+      .filter((s) => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
+      .slice(0, 6);
+  }, [airportQuery, mergedAirports]);
 
   const availablePitStopOptions = useMemo(
     () =>
-      STARTER_PIT_STOPS.filter(
+      mergedAirports.filter(
         (s) =>
           s.code !== snappedLandingZone?.code && !manualPitStops.some((m) => m.code === s.code)
       ),
-    [snappedLandingZone, manualPitStops]
+    [mergedAirports, snappedLandingZone, manualPitStops]
   );
 
   const manualPitStopCodes = useMemo(
@@ -1212,14 +1752,7 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col p-2 gap-2 overflow-hidden">
-      {!acceptedLegal && (
-        <LegalDisclaimerModal
-          onAccept={() => {
-            localStorage.setItem('flapmaps_legal', '1');
-            setAcceptedLegal(true);
-          }}
-        />
-      )}
+      {!acceptedLegal && <LegalDisclaimerModal onAccept={handleAcceptTerms} />}
 
       {showGuide && <Part103GuideModal onClose={() => setShowGuide(false)} />}
 
@@ -1249,6 +1782,11 @@ export default function App() {
           routeMiles={plannedRoute.totalMiles}
           safeRangeMiles={fuelCalc.safeRangeMiles}
           pitStopCount={plannedRoute.selectedPitStops.length}
+          feedStatus={feedStatus}
+          weatherSourceLabel={weatherSourceLabel}
+          activeTfrHits={activeTfrHits}
+          isHeadwindExcessive={windTriangle.isHeadwindExcessive}
+          windCorrectedGsMph={windCorrectedGsMph}
           onUpdateWeather={setWeather}
           onLaunchTravelMode={handleLaunchTravelMode}
           onClose={() => setShowPreflight(false)}
@@ -1259,11 +1797,32 @@ export default function App() {
         <EmergencyDivertModal
           aircraft={aircraft}
           isSimulating={isSimulating}
+          useMagneticHeading={useMagneticHeading}
+          glideRadiusMiles={glideRadiusMiles}
           nearestSafe={nearestSafeForCraft}
           emergencyDirectionsEnabled={emergencyDirectionsEnabled}
           onRedirectOnly={handleExecuteRedirectOnly}
           onConfirmBeacon={handleExecuteConfirmedBeacon}
           onClose={() => setShowEmergencyModal(false)}
+        />
+      )}
+
+      {reportingPin && (
+        <PinReportModal
+          pin={reportingPin}
+          onSubmitReport={handleSubmitPinModeration}
+          onClose={() => setReportingPin(null)}
+        />
+      )}
+
+      {showSupportModal && (
+        <SupportAndDataModal
+          position={position}
+          aircraftName={aircraft.name}
+          termsRecord={termsRecord}
+          onSubmitBugReport={handleSubmitBugReport}
+          onWipeLocalData={handleWipeLocalData}
+          onClose={() => setShowSupportModal(false)}
         />
       )}
 
@@ -1289,6 +1848,8 @@ export default function App() {
           telemetry={telemetry}
           windowMode={windowMode}
           theme={theme}
+          nightHighContrast={nightHighContrast}
+          gpsEnabled={gpsEnabled}
           proLayer={proLayer}
           beginnerEasyLabels={beginnerEasyLabels}
           showGlideRing={showGlideRing}
@@ -1296,8 +1857,11 @@ export default function App() {
           autoDivertLowFuel={autoDivertLowFuel}
           avoidControlledAirspace={effectiveAvoidControlled}
           emergencyDirectionsEnabled={emergencyDirectionsEnabled}
+          useMagneticHeading={useMagneticHeading}
           audioAlertsEnabled={audioAlertsEnabled}
           onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
+          onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
+          onToggleGps={() => setGpsEnabled((v) => !v)}
           onTogglePro={() => setProLayer((p) => !p)}
           onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
           onToggleGlideRing={() => setShowGlideRing((v) => !v)}
@@ -1305,7 +1869,10 @@ export default function App() {
           onToggleAutoDivertLowFuel={() => setAutoDivertLowFuel((v) => !v)}
           onToggleAvoidControlledAirspace={() => setAvoidControlledAirspace((v) => !v)}
           onToggleEmergencyDirections={() => setEmergencyDirectionsEnabled((v) => !v)}
+          onToggleMagneticHeading={() => setUseMagneticHeading((v) => !v)}
           onToggleAudioAlerts={() => setAudioAlertsEnabled((v) => !v)}
+          onCacheRouteOffline={handleCacheRouteOffline}
+          onOpenSupportModal={() => setShowSupportModal(true)}
           onWindowModeChange={setWindowMode}
           onOpenHangar={() => setShowHangar(true)}
           onOpenPreflight={() => setShowPreflight(true)}
@@ -1321,6 +1888,7 @@ export default function App() {
         <div className="flex-1 min-h-0 relative">
           <FlightMap
             theme={theme}
+            nightHighContrast={nightHighContrast}
             proLayer={proLayer}
             flightMode={flightMode}
             isSimulating={isSimulating}
@@ -1331,24 +1899,32 @@ export default function App() {
             showGlideRing={showGlideRing}
             glideRadiusMiles={glideRadiusMiles}
             aircraft={aircraft}
+            airports={mergedAirports}
             position={position}
             destination={destination}
             snappedLandingZone={snappedLandingZone}
             headingDeg={headingDeg}
+            headingDisplayDeg={headingDisplayDeg}
+            useMagneticHeading={useMagneticHeading}
             nextCueLabel={nextCueLabel}
             distanceToDestMi={distanceToDestMi}
             safeRangeMiles={fuelCalc.safeRangeMiles}
             routeWaypoints={displayedRouteWaypoints}
             manualPitStopCodes={manualPitStopCodes}
             divertTarget={divertTarget}
-            pins={pins}
+            pins={visiblePins}
             liveAirspaceGeoJson={liveAirspace}
+            liveTfrGeoJson={liveTfrs}
+            offlineCacheLabel={offlineCacheLabel}
             mapToast={mapToast}
             onDismissToast={dismissMapToast}
             onMapClickSetDestination={handleSetDestinationPin}
             onSelectAirportDirect={handleSelectAirportDirect}
             onToggleManualPitStop={handleToggleManualPitStop}
+            onAddInFlightPitStop={handleAddInFlightPitStop}
+            onGoDirectToPitStop={handleGoDirectToPitStop}
             onSubmitPilotReport={handleSubmitPilotReport}
+            onRequestReportPin={(pin) => setReportingPin(pin)}
             onCycleSimSpeed={handleCycleSimSpeed}
             onToggleSimulate={handleToggleSimulate}
             onEmergencyDivert={handleOpenEmergencyModal}
@@ -1366,6 +1942,8 @@ export default function App() {
                 telemetry={telemetry}
                 windowMode="pip"
                 theme={theme}
+                nightHighContrast={nightHighContrast}
+                gpsEnabled={gpsEnabled}
                 proLayer={proLayer}
                 beginnerEasyLabels={beginnerEasyLabels}
                 showGlideRing={showGlideRing}
@@ -1373,8 +1951,11 @@ export default function App() {
                 autoDivertLowFuel={autoDivertLowFuel}
                 avoidControlledAirspace={effectiveAvoidControlled}
                 emergencyDirectionsEnabled={emergencyDirectionsEnabled}
+                useMagneticHeading={useMagneticHeading}
                 audioAlertsEnabled={audioAlertsEnabled}
                 onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
+                onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
+                onToggleGps={() => setGpsEnabled((v) => !v)}
                 onTogglePro={() => setProLayer((p) => !p)}
                 onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
                 onToggleGlideRing={() => setShowGlideRing((v) => !v)}
@@ -1382,7 +1963,10 @@ export default function App() {
                 onToggleAutoDivertLowFuel={() => setAutoDivertLowFuel((v) => !v)}
                 onToggleAvoidControlledAirspace={() => setAvoidControlledAirspace((v) => !v)}
                 onToggleEmergencyDirections={() => setEmergencyDirectionsEnabled((v) => !v)}
+                onToggleMagneticHeading={() => setUseMagneticHeading((v) => !v)}
                 onToggleAudioAlerts={() => setAudioAlertsEnabled((v) => !v)}
+                onCacheRouteOffline={handleCacheRouteOffline}
+                onOpenSupportModal={() => setShowSupportModal(true)}
                 onWindowModeChange={setWindowMode}
                 onOpenHangar={() => setShowHangar(true)}
                 onOpenPreflight={() => setShowPreflight(true)}
@@ -1487,6 +2071,13 @@ export default function App() {
                 <Play className="w-3.5 h-3.5 fill-current text-[var(--tower-teal)]" />
                 TEST ROUTE IN SIMULATOR
               </button>
+              <button
+                onClick={handleCacheRouteOffline}
+                className="w-full py-1.5 px-3 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[var(--tower-teal)]/15 font-display text-xs font-bold uppercase tracking-wide cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5 text-[var(--radar-green)]" />
+                {offlineCacheLabel ? `UPDATE OFFLINE CACHE (${offlineCacheLabel})` : 'CACHE ROUTE FOR OFFLINE'}
+              </button>
             </div>
 
             {/* Active Landing Destination Card */}
@@ -1534,6 +2125,12 @@ export default function App() {
               </div>
             </div>
 
+            {activeTfrHits.length > 0 && (
+              <div className="text-[11px] font-mono bg-[var(--aviation-red)] text-white p-2 rounded border-2 border-[var(--border-bezel)] font-bold">
+                ACTIVE FAA TFR CONFLICT: {activeTfrHits.join(', ')} — Verify tfr.faa.gov &amp; re-route!
+              </div>
+            )}
+
             {plannedRoute.avoidedHazards.length > 0 && (
               <div className="text-[11px] font-mono bg-[var(--bg-chassis)] p-2 rounded border border-[var(--border-bezel)]">
                 <strong>ROUTED CLEAR OF:</strong> {plannedRoute.avoidedHazards.join(', ')}
@@ -1565,7 +2162,7 @@ export default function App() {
                   type="button"
                   disabled={!pitStopSelectCode}
                   onClick={() => {
-                    const found = STARTER_PIT_STOPS.find((s) => s.code === pitStopSelectCode);
+                    const found = mergedAirports.find((s) => s.code === pitStopSelectCode);
                     if (found) {
                       handleToggleManualPitStop(found);
                       setPitStopSelectCode('');

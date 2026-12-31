@@ -15,6 +15,7 @@ export interface PitStop {
   landingFeeNote: string;
   ultralightFriendly: boolean;
   safetyScore: number;
+  dataSource?: 'curated' | 'osm_unverified';
   notes: string;
   legMiles?: number;
   isManualPitStop?: boolean;
@@ -23,9 +24,11 @@ export interface PitStop {
 
 export type HazardKind =
   | 'restricted'
+  | 'tfr'
   | 'class_b'
   | 'class_c'
   | 'class_d'
+  | 'class_e_sfc'
   | 'congested'
   | 'ridge_rotor';
 
@@ -82,6 +85,15 @@ export interface PolylineSample {
   remainingWaypoints: [number, number][];
   remainingMiles: number;
   finished: boolean;
+}
+
+export interface NearbyPitStopOption {
+  stop: PitStop;
+  distanceMiles: number;
+  headingDeg: number;
+  hasFuel: boolean;
+  fitsCraft: boolean;
+  inForbiddenAirspace: boolean;
 }
 
 export const STARTER_PIT_STOPS: PitStop[] = [
@@ -427,18 +439,34 @@ function norm360(deg: number): number {
   return ((deg % 360) + 360) % 360;
 }
 
-function destinationPoint(
+/**
+ * Exact spherical geodesy destination point (R = 3958.756 mi), rounded to 5 decimals (~1.1 m).
+ */
+export function destinationPoint(
   lat: number,
   lon: number,
   bearingDeg: number,
   distMiles: number
 ): [number, number] {
-  const latDegPerMile = 1 / 69.0;
-  const lonDegPerMile = 1 / (69.0 * Math.cos((lat * Math.PI) / 180));
-  const rad = (bearingDeg * Math.PI) / 180;
+  const R = 3958.756;
+  const angDist = distMiles / R;
+  const brng = (bearingDeg * Math.PI) / 180;
+  const lat1 = (lat * Math.PI) / 180;
+  const lon1 = (lon * Math.PI) / 180;
+
+  const sinLat1 = Math.sin(lat1);
+  const cosLat1 = Math.cos(lat1);
+  const sinAng = Math.sin(angDist);
+  const cosAng = Math.cos(angDist);
+
+  const lat2 = Math.asin(sinLat1 * cosAng + cosLat1 * sinAng * Math.cos(brng));
+  const lon2 =
+    lon1 +
+    Math.atan2(Math.sin(brng) * sinAng * cosLat1, cosAng - sinLat1 * Math.sin(lat2));
+
   return [
-    lat + Math.cos(rad) * distMiles * latDegPerMile,
-    lon + Math.sin(rad) * distMiles * lonDegPerMile,
+    Math.round(((lat2 * 180) / Math.PI) * 1e5) / 1e5,
+    Math.round((((((lon2 * 180) / Math.PI) + 540) % 360) - 180) * 1e5) / 1e5,
   ];
 }
 
@@ -478,6 +506,36 @@ export function isLandingSpotSuitableForCraft(stop: PitStop, aircraft: AircraftP
   return true;
 }
 
+export function hasOnFieldFuel(stop: PitStop): boolean {
+  const lower = stop.fuelType.trim().toLowerCase();
+  return lower.length > 0 && !lower.startsWith('no fuel');
+}
+
+export function getNearbyPitStopsSorted(
+  lat: number,
+  lon: number,
+  aircraft: AircraftProfile,
+  avoidControlledAirspace = true,
+  airportsPool: PitStop[] = STARTER_PIT_STOPS
+): NearbyPitStopOption[] {
+  return airportsPool.map((stop) => {
+    const distanceMiles = Number(haversineMiles(lat, lon, stop.lat, stop.lon).toFixed(1));
+    return {
+      stop,
+      distanceMiles,
+      headingDeg: bearingDegrees(lat, lon, stop.lat, stop.lon),
+      hasFuel: hasOnFieldFuel(stop),
+      fitsCraft: isLandingSpotSuitableForCraft(stop, aircraft),
+      inForbiddenAirspace: isPointInsideForbiddenZone(
+        stop.lat,
+        stop.lon,
+        aircraft,
+        avoidControlledAirspace
+      ),
+    };
+  }).sort((a, b) => a.distanceMiles - b.distanceMiles);
+}
+
 export function evaluateAirspacePermission(
   zone: HazardZone,
   aircraft: AircraftProfile,
@@ -486,16 +544,54 @@ export function evaluateAirspacePermission(
   const isPart103 = aircraft.category === 'part103' || aircraft.category === 'paramotor';
   const shortName = aircraft.name.split('(')[0].trim();
 
+  if (zone.kind === 'tfr') {
+    return {
+      status: 'PROHIBITED',
+      allowed: false,
+      mustAvoidInRouter: true,
+      shortVerdict: 'PROHIBITED — ACTIVE FAA TFR (§ 103.20)',
+      detailMessage: `${shortName}: Active Temporary Flight Restriction (14 CFR § 91.137–145 / § 103.20). Do NOT enter without explicit ATC authorization.`,
+      spokenVerdict: `Warning. Active temporary flight restriction ahead. Stay completely clear.`,
+      emergencyDirections:
+        'Turn 90 degrees away from the TFR boundary immediately. Verify exact TFR NOTAM boundaries and effective times on 1800wxbrief.com or tfr.faa.gov.',
+    };
+  }
+
   if (zone.kind === 'restricted') {
     return {
       status: 'PROHIBITED',
       allowed: false,
       mustAvoidInRouter: true,
       shortVerdict: 'NOT ALLOWED (RESTRICTED)',
-      detailMessage: `${shortName}: Prohibited without controlling agency clearance. Auto-routed around.`,
+      detailMessage: `${shortName}: Prohibited without controlling agency clearance (14 CFR § 103.19). Auto-routed around.`,
       spokenVerdict: `Not allowed in your ${shortName}. Stay clear.`,
       emergencyDirections:
         'Turn 90 degrees away from the red boundary immediately and hold heading until clear of the zone. Do not enter without controlling agency clearance.',
+    };
+  }
+
+  if (zone.kind === 'class_e_sfc') {
+    if (isPart103) {
+      return {
+        status: 'PROHIBITED',
+        allowed: false,
+        mustAvoidInRouter: true,
+        shortVerdict: 'NOT ALLOWED (CLASS E SFC — § 103.17)',
+        detailMessage: `${shortName}: Surface Class E requires prior ATC authorization for Part 103. Auto-routed around.`,
+        spokenVerdict: `Surface Class Echo airspace ahead. Not allowed in your ${shortName} without prior ATC authorization.`,
+        emergencyDirections:
+          'Turn outside the magenta dashed Surface Class E boundary. Part 103 operations inside Surface Class E require prior ATC authorization.',
+      };
+    }
+    return {
+      status: 'CAUTION',
+      allowed: true,
+      mustAvoidInRouter: false,
+      shortVerdict: 'SURFACE CLASS E (VFR WEATHER REQ)',
+      detailMessage: `${shortName}: Allowed in VFR weather minimums (3 SM vis, 500 below / 1,000 above / 2,000 horiz from clouds).`,
+      spokenVerdict: `Surface Class Echo airspace. Verify VFR weather minimums.`,
+      emergencyDirections:
+        'Verify at least 3 SM visibility and standard cloud clearances, and monitor CTAF for instrument approaches.',
     };
   }
 
@@ -637,7 +733,8 @@ export function snapToSafestFreeLanding(
   aircraft: AircraftProfile,
   autoSnapEnabled: boolean,
   avoidControlledAirspace = true,
-  maxSearchMiles = 42
+  maxSearchMiles = 42,
+  airportsPool: PitStop[] = STARTER_PIT_STOPS
 ): SafeLandingSnapResult {
   if (!autoSnapEnabled) {
     return {
@@ -650,7 +747,7 @@ export function snapToSafestFreeLanding(
     };
   }
 
-  const compatibleStops = STARTER_PIT_STOPS.filter((stop) =>
+  const compatibleStops = airportsPool.filter((stop) =>
     isLandingSpotSuitableForCraft(stop, aircraft)
   );
 
@@ -664,6 +761,7 @@ export function snapToSafestFreeLanding(
         avoidControlledAirspace
       );
       let score = dist;
+      if (stop.dataSource === 'osm_unverified') score += 22;
       if (!stop.isFreeLanding) score += 16;
       if (inForbidden) score += 45;
       // Craft-specific surface preferences
@@ -719,10 +817,11 @@ export function findNearestSafeLandingForCraft(
   lat: number,
   lon: number,
   aircraft: AircraftProfile,
-  avoidControlledAirspace = true
+  avoidControlledAirspace = true,
+  airportsPool: PitStop[] = STARTER_PIT_STOPS
 ): { stop: PitStop; distanceMiles: number; headingDeg: number } {
-  const compatible = STARTER_PIT_STOPS.filter((s) => isLandingSpotSuitableForCraft(s, aircraft));
-  const pool = compatible.length > 0 ? compatible : STARTER_PIT_STOPS;
+  const compatible = airportsPool.filter((s) => isLandingSpotSuitableForCraft(s, aircraft));
+  const pool = compatible.length > 0 ? compatible : airportsPool;
 
   const ranked = pool
     .map((stop) => {
@@ -733,7 +832,8 @@ export function findNearestSafeLandingForCraft(
         aircraft,
         avoidControlledAirspace
       );
-      let score = dist + (stop.isFreeLanding ? 0 : 1.5);
+      let score =
+        dist + (stop.isFreeLanding ? 0 : 1.5) + (stop.dataSource === 'osm_unverified' ? 6 : 0);
       if (inForbidden) score += 100;
       return { stop, dist, score };
     })
@@ -891,7 +991,8 @@ export function computeSafeVfrRoute(
   safeRangeMiles: number,
   avoidCongested: boolean,
   avoidControlledAirspace = true,
-  manualPitStops: PitStop[] = []
+  manualPitStops: PitStop[] = [],
+  airportsPool: PitStop[] = STARTER_PIT_STOPS
 ): SafeRouteResult {
   const activeForbidden = STARTER_HAZARD_ZONES.filter((hz) => {
     if (!avoidCongested && hz.kind === 'congested') return false;
@@ -926,7 +1027,7 @@ export function computeSafeVfrRoute(
       const remaining = haversineMiles(cursor[0], cursor[1], legTarget[0], legTarget[1]);
       if (remaining <= maxLeg) break;
 
-      const candidates = STARTER_PIT_STOPS.filter(
+      const candidates = airportsPool.filter(
         (s) =>
           !usedCodes.has(s.code) &&
           isLandingSpotSuitableForCraft(s, aircraft) &&
@@ -1126,4 +1227,156 @@ export function detectAirspaceProximity(
   }
 
   return closest;
+}
+
+function pointInRing(lon: number, lat: number, ring: number[][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > lat !== yj > lat && lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function extractPolygonRings(geometry: GeoJSON.Geometry): number[][][] {
+  if (geometry.type === 'Polygon') {
+    return geometry.coordinates.length > 0 ? [geometry.coordinates[0]] : [];
+  }
+  if (geometry.type === 'MultiPolygon') {
+    return geometry.coordinates
+      .map((poly) => (poly.length > 0 ? poly[0] : []))
+      .filter((ring) => ring.length >= 3);
+  }
+  return [];
+}
+
+function distanceToRingMiles(lat: number, lon: number, ring: number[][]): {
+  inside: boolean;
+  distMiles: number;
+} {
+  if (ring.length < 3) return { inside: false, distMiles: Infinity };
+  if (pointInRing(lon, lat, ring)) {
+    return { inside: true, distMiles: 0 };
+  }
+  let minD = Infinity;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const d = pointToSegmentMiles(lat, lon, ring[i][1], ring[i][0], ring[i + 1][1], ring[i + 1][0]);
+    if (d < minD) minD = d;
+  }
+  return { inside: false, distMiles: minD };
+}
+
+/**
+ * Checks proximity to live FAA TFR polygons (GeoJSON FeatureCollection).
+ */
+export function detectLiveTfrProximity(
+  lat: number,
+  lon: number,
+  tfrs: GeoJSON.FeatureCollection | null,
+  aircraft: AircraftProfile,
+  alertBufferMiles = 4.0
+): ProximityAlert | null {
+  if (!tfrs || !Array.isArray(tfrs.features) || tfrs.features.length === 0) return null;
+
+  let closest: ProximityAlert | null = null;
+  for (let idx = 0; idx < tfrs.features.length; idx++) {
+    const feat = tfrs.features[idx];
+    if (!feat?.geometry) continue;
+    const rings = extractPolygonRings(feat.geometry);
+    if (rings.length === 0) continue;
+
+    let minDist = Infinity;
+    let isInside = false;
+    for (const ring of rings) {
+      const res = distanceToRingMiles(lat, lon, ring);
+      if (res.inside) {
+        isInside = true;
+        minDist = 0;
+        break;
+      }
+      if (res.distMiles < minDist) minDist = res.distMiles;
+    }
+
+    if (minDist <= alertBufferMiles) {
+      const props = (feat.properties ?? {}) as Record<string, unknown>;
+      const notam = String(props.NOTAM || props.notam_id || props.id || `TFR-${idx + 1}`);
+      const title = String(props.NAME || props.name || props.TYPE || `Active FAA TFR (${notam})`);
+      const zone: HazardZone = {
+        id: `live-tfr-${notam}`,
+        name: title,
+        lat,
+        lon,
+        radiusMiles: 0,
+        kind: 'tfr',
+        floorFt: String(props.LOWER_VAL || props.floorFt || 'SFC'),
+        ceilingFt: String(props.UPPER_VAL || props.ceilingFt || 'VERIFY NOTAM'),
+        description: String(
+          props.DESCRIPTION || props.description || 'Active FAA Temporary Flight Restriction'
+        ),
+      };
+      const permission = evaluateAirspacePermission(zone, aircraft, true);
+      const alert: ProximityAlert = {
+        zone,
+        distanceToEdgeMiles: Number(minDist.toFixed(1)),
+        inside: isInside,
+        permission,
+      };
+      if (!closest || alert.distanceToEdgeMiles < closest.distanceToEdgeMiles) {
+        closest = alert;
+      }
+    }
+  }
+  return closest;
+}
+
+/**
+ * Samples a planned VFR route polyline against live TFR polygons so Preflight & Departure Board
+ * warn immediately if a route passes near or through an active FAA TFR.
+ */
+export function routeCrossesLiveTfrs(
+  waypoints: [number, number][],
+  tfrs: GeoJSON.FeatureCollection | null,
+  bufferMiles = 1.0
+): string[] {
+  if (!tfrs || !Array.isArray(tfrs.features) || tfrs.features.length === 0 || waypoints.length < 2) {
+    return [];
+  }
+
+  const samplePoints: [number, number][] = [];
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i];
+    const b = waypoints[i + 1];
+    const segLen = haversineMiles(a[0], a[1], b[0], b[1]);
+    const steps = Math.max(1, Math.min(20, Math.ceil(segLen / 1.5)));
+    for (let s = 0; s <= steps; s++) {
+      samplePoints.push(interpolatePoint(a[0], a[1], b[0], b[1], s / steps));
+    }
+  }
+
+  const hits = new Set<string>();
+  for (let idx = 0; idx < tfrs.features.length; idx++) {
+    const feat = tfrs.features[idx];
+    if (!feat?.geometry) continue;
+    const rings = extractPolygonRings(feat.geometry);
+    if (rings.length === 0) continue;
+
+    const props = (feat.properties ?? {}) as Record<string, unknown>;
+    const label = String(props.NOTAM || props.NAME || props.name || `TFR #${idx + 1}`);
+
+    outer: for (const pt of samplePoints) {
+      for (const ring of rings) {
+        const res = distanceToRingMiles(pt[0], pt[1], ring);
+        if (res.inside || res.distMiles <= bufferMiles) {
+          hits.add(label);
+          break outer;
+        }
+      }
+    }
+  }
+  return Array.from(hits);
 }

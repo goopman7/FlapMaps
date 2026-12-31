@@ -118,6 +118,16 @@ export interface WeatherConditions {
   visibilitySm: number;
 }
 
+export interface WindTriangleResult {
+  groundSpeedKts: number;
+  groundSpeedMph: number;
+  windCorrectionAngleDeg: number; // + right crab, - left crab
+  headingToSteerTrueDeg: number;
+  headwindKts: number;
+  crosswindKts: number;
+  isHeadwindExcessive: boolean;
+}
+
 export interface FuelAndRangeResult {
   usableFuelGal: number;
   reserveFuelGal: number;
@@ -148,6 +158,9 @@ export interface DaylightStatus {
   targetTimeFormatted: string;
   minutesRemaining: number;
   isLegalNow: boolean;
+  inTwilightWindow: boolean;
+  requiresUncontrolledForTwilight: boolean;
+  isPart103DaylightRestricted: boolean;
   severity: 'ok' | 'caution' | 'danger';
 }
 
@@ -158,6 +171,12 @@ export interface WindComponents {
   fromCardinal: string;
   summary: string;
   beginnerSummary: string;
+}
+
+export interface WeatherMinimumsCheck {
+  meetsMinimums: boolean;
+  severity: 'ok' | 'caution' | 'danger';
+  summary: string;
 }
 
 export const STARTER_AIRCRAFT: AircraftProfile[] = [
@@ -255,6 +274,56 @@ export function degreesToCardinal(deg: number): string {
 }
 
 /**
+ * Exact E6B wind-triangle solver: computes true wind-corrected groundspeed,
+ * crab angle (WCA), and heading to steer along desired true course.
+ */
+export function calculateWindCorrectedGroundspeed(
+  tasKts: number,
+  windSpeedKts: number,
+  windFromDeg: number,
+  desiredCourseTrueDeg: number
+): WindTriangleResult {
+  const safeTas = Math.max(12, tasKts);
+  const safeWind = Math.max(0, windSpeedKts);
+  const relRad = ((windFromDeg - desiredCourseTrueDeg) * Math.PI) / 180;
+  const crosswindKts = safeWind * Math.sin(relRad);
+  const headwindKts = safeWind * Math.cos(relRad);
+
+  const sinWca = crosswindKts / safeTas;
+  if (Math.abs(sinWca) >= 0.98) {
+    // Wind exceeds aircraft airspeed capability to hold course
+    const minGsKts = Math.max(4, Math.round(safeTas - safeWind));
+    return {
+      groundSpeedKts: minGsKts,
+      groundSpeedMph: Math.round(minGsKts * 1.15078),
+      windCorrectionAngleDeg: Math.sign(crosswindKts) * 45,
+      headingToSteerTrueDeg: Math.round(
+        ((desiredCourseTrueDeg + Math.sign(crosswindKts) * 45) % 360 + 360) % 360
+      ),
+      headwindKts: Math.round(headwindKts),
+      crosswindKts: Math.round(crosswindKts),
+      isHeadwindExcessive: true,
+    };
+  }
+
+  const wcaRad = Math.asin(sinWca);
+  const wcaDeg = Math.round((wcaRad * 180) / Math.PI);
+  const rawGsKts = safeTas * Math.cos(wcaRad) - headwindKts;
+  const isHeadwindExcessive = rawGsKts <= safeTas * 0.35 || safeWind >= safeTas * 0.8;
+  const clampedGsKts = Math.max(5, Math.round(rawGsKts));
+
+  return {
+    groundSpeedKts: clampedGsKts,
+    groundSpeedMph: Math.round(clampedGsKts * 1.15078),
+    windCorrectionAngleDeg: wcaDeg,
+    headingToSteerTrueDeg: Math.round(((desiredCourseTrueDeg + wcaDeg) % 360 + 360) % 360),
+    headwindKts: Math.round(headwindKts),
+    crosswindKts: Math.round(crosswindKts),
+    isHeadwindExcessive,
+  };
+}
+
+/**
  * Engine-out conservative glide radius in statute miles (applies 25% safety margin for turn/wind).
  */
 export function calculateGlideRadiusMiles(altitudeAglFt: number, glideRatio: number): number {
@@ -283,7 +352,7 @@ export function calculateFuelAndRange(
   );
   const usableFuelGal = Math.max(0, Number((fuelRemainingGal - reserveFuelGal).toFixed(2)));
   const enduranceHours = adjustedGph > 0 ? Number((usableFuelGal / adjustedGph).toFixed(2)) : 0;
-  const effectiveSpeedMph = Math.max(15, groundSpeedMph);
+  const effectiveSpeedMph = Math.max(8, groundSpeedMph);
   const safeRangeMiles = Number((enduranceHours * effectiveSpeedMph).toFixed(1));
   const totalRangeMiles =
     adjustedGph > 0 ? Number(((fuelRemainingGal / adjustedGph) * effectiveSpeedMph).toFixed(1)) : 0;
@@ -308,6 +377,47 @@ export function calculateFuelAndRange(
   };
 }
 
+/**
+ * Checks basic VFR / 14 CFR § 103.23 visibility & fog spread minimums.
+ */
+export function checkVfrWeatherMinimums(
+  aircraft: AircraftProfile,
+  weather: WeatherConditions
+): WeatherMinimumsCheck {
+  const isPart103 = aircraft.category === 'part103' || aircraft.category === 'paramotor';
+  const tempDewSpread = weather.tempC - weather.dewpointC;
+
+  if (isPart103 && weather.visibilitySm < 1) {
+    return {
+      meetsMinimums: false,
+      severity: 'danger',
+      summary: 'Below 14 CFR § 103.23 Class G minimum (1 SM visibility required below 1,200 ft AGL).',
+    };
+  }
+  if (!isPart103 && weather.visibilitySm < 3) {
+    return {
+      meetsMinimums: false,
+      severity: 'danger',
+      summary: 'Visibility below standard 3 SM VFR minimums (14 CFR § 91.155).',
+    };
+  }
+  if (weather.visibilitySm < 3 || tempDewSpread <= 2) {
+    return {
+      meetsMinimums: true,
+      severity: 'caution',
+      summary:
+        tempDewSpread <= 2
+          ? `Narrow temp/dewpoint spread (${tempDewSpread}°C) — high risk of sudden fog or low mist.`
+          : 'Marginal VFR visibility (< 3 SM) — stay below 1,200 ft AGL in Class G & clear of clouds (§ 103.23).',
+    };
+  }
+  return {
+    meetsMinimums: true,
+    severity: 'ok',
+    summary: 'Visibility meets basic VFR minimums — stay clear of clouds and maintain visual surface reference.',
+  };
+}
+
 export function assessMountainWindHazard(
   aircraft: AircraftProfile,
   windSpeedKts: number,
@@ -325,8 +435,7 @@ export function assessMountainWindHazard(
     return {
       level: 'SEVERE_ROTOR',
       crossRidgeKts,
-      spokenAlert:
-        'Severe mountain rotor risk detected. Expect strong leeward downdrafts.',
+      spokenAlert: 'Severe mountain rotor risk detected. Expect strong leeward downdrafts.',
       emergencyDirections:
         'Stay off the downwind (lee) side of the ridge. Climb early to 1,500+ ft above the peak, cross at a 45-degree angle for a quick escape turn, or divert to a valley field.',
     };
@@ -336,8 +445,7 @@ export function assessMountainWindHazard(
     return {
       level: 'CAUTION',
       crossRidgeKts,
-      spokenAlert:
-        'Mountain wind detected. Expect strong windward updrafts and leeward sink.',
+      spokenAlert: 'Mountain wind detected. Expect strong windward updrafts and leeward sink.',
       emergencyDirections:
         'Climb before reaching the ridge (1,000+ ft clearance), approach at a 45-degree angle so you can turn back toward lower terrain if you hit sink, and keep maneuvering speed.',
     };
@@ -355,16 +463,23 @@ function formatClockTime(date: Date): string {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
+/**
+ * Computes legal daylight window per 14 CFR § 103.11 (Part 103 / Paramotor)
+ * and distinguishes certificated Night VFR aircraft (Helicopter / Trike / LSA).
+ */
 export function getDaylightStatus(
   lat: number,
   lon: number,
   has3miStrobe: boolean,
-  now: Date = new Date()
+  now: Date = new Date(),
+  aircraftCategory: AircraftProfile['category'] = 'part103'
 ): DaylightStatus {
+  const isPart103 = aircraftCategory === 'part103' || aircraftCategory === 'paramotor';
   const twilightMs = has3miStrobe ? 30 * 60 * 1000 : 0;
 
   const today = SunCalc.getTimes(now, lat, lon);
   const legalStartToday = new Date(today.sunrise.getTime() - twilightMs);
+  const officialSunrise = today.sunrise;
   const officialSunset = today.sunset;
   const legalEndToday = new Date(today.sunset.getTime() + twilightMs);
 
@@ -376,14 +491,19 @@ export function getDaylightStatus(
       targetTime: legalStartToday,
       targetTimeFormatted: formatClockTime(legalStartToday),
       minutesRemaining: mins,
-      isLegalNow: false,
-      severity: 'danger',
+      isLegalNow: !isPart103, // Night VFR legal for certificated aircraft w/ 91.205 equipment
+      inTwilightWindow: false,
+      requiresUncontrolledForTwilight: false,
+      isPart103DaylightRestricted: isPart103,
+      severity: isPart103 ? 'danger' : 'caution',
     };
   }
 
   if (now <= legalEndToday) {
     const mins = Math.max(0, Math.round((legalEndToday.getTime() - now.getTime()) / 60000));
+    const inMorningTwilight = has3miStrobe && now < officialSunrise;
     const inEveningTwilight = has3miStrobe && now > officialSunset;
+    const inTwilight = inMorningTwilight || inEveningTwilight;
     return {
       label: inEveningTwilight ? 'TWILIGHT ENDS IN' : 'LEGAL SUNSET IN',
       shortLabel: inEveningTwilight ? 'TWILIGHT' : 'SUNSET',
@@ -391,7 +511,10 @@ export function getDaylightStatus(
       targetTimeFormatted: formatClockTime(legalEndToday),
       minutesRemaining: mins,
       isLegalNow: true,
-      severity: mins <= 20 ? 'danger' : mins <= 45 ? 'caution' : 'ok',
+      inTwilightWindow: inTwilight,
+      requiresUncontrolledForTwilight: isPart103 && inTwilight,
+      isPart103DaylightRestricted: isPart103,
+      severity: mins <= 20 ? 'danger' : mins <= 45 || inTwilight ? 'caution' : 'ok',
     };
   }
 
@@ -406,8 +529,11 @@ export function getDaylightStatus(
     targetTime: legalStartTomorrow,
     targetTimeFormatted: formatClockTime(legalStartTomorrow),
     minutesRemaining: mins,
-    isLegalNow: false,
-    severity: 'danger',
+    isLegalNow: !isPart103,
+    inTwilightWindow: false,
+    requiresUncontrolledForTwilight: false,
+    isPart103DaylightRestricted: isPart103,
+    severity: isPart103 ? 'danger' : 'caution',
   };
 }
 

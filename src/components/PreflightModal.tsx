@@ -9,12 +9,14 @@ import {
 } from 'lucide-react';
 import {
   assessMountainWindHazard,
+  checkVfrWeatherMinimums,
   computeDensityAltitudeFt,
   formatDurationCompact,
   getDaylightStatus,
   type AircraftProfile,
   type WeatherConditions,
 } from '../lib/flightPhysics';
+import { formatMagneticVariation, type FeedVerificationStatus } from '../lib/liveFeeds';
 
 interface PreflightModalProps {
   profile: AircraftProfile;
@@ -23,6 +25,11 @@ interface PreflightModalProps {
   routeMiles: number;
   safeRangeMiles: number;
   pitStopCount: number;
+  feedStatus: FeedVerificationStatus;
+  weatherSourceLabel: string;
+  activeTfrHits: string[];
+  isHeadwindExcessive: boolean;
+  windCorrectedGsMph: number;
   onUpdateWeather: (updated: WeatherConditions) => void;
   onLaunchTravelMode: (startSim: boolean) => void;
   onClose: () => void;
@@ -35,6 +42,11 @@ export function PreflightModal({
   routeMiles,
   safeRangeMiles,
   pitStopCount,
+  feedStatus,
+  weatherSourceLabel,
+  activeTfrHits,
+  isHeadwindExcessive,
+  windCorrectedGsMph,
   onUpdateWeather,
   onLaunchTravelMode,
   onClose,
@@ -54,14 +66,27 @@ export function PreflightModal({
     55,
     850
   );
-  const daylight = getDaylightStatus(position[0], position[1], profile.has3miStrobe);
+  const daylight = getDaylightStatus(
+    position[0],
+    position[1],
+    profile.has3miStrobe,
+    new Date(),
+    profile.category
+  );
+  const wxMinimums = checkVfrWeatherMinimums(profile, weather);
 
   const windRisk =
-    weather.windSpeedKts > profile.maxSafeWindKts || weather.windGustKts > profile.maxSafeWindKts + 5;
+    weather.windSpeedKts > profile.maxSafeWindKts ||
+    weather.windGustKts > profile.maxSafeWindKts + 5 ||
+    isHeadwindExcessive;
   const riskLevel =
-    mtnHazard.level === 'SEVERE_ROTOR' || !daylight.isLegalNow
+    mtnHazard.level === 'SEVERE_ROTOR' ||
+    !daylight.isLegalNow ||
+    !wxMinimums.meetsMinimums ||
+    activeTfrHits.length > 0 ||
+    isHeadwindExcessive
       ? 'HIGH'
-      : windRisk || mtnHazard.level === 'CAUTION' || highDaWarning
+      : windRisk || mtnHazard.level === 'CAUTION' || highDaWarning || wxMinimums.severity === 'caution'
       ? 'MODERATE'
       : 'LOW';
 
@@ -111,9 +136,49 @@ export function PreflightModal({
             PREFLIGHT RISK: {riskLevel}
           </div>
           <div className="font-mono text-xs font-bold">
-            DA {densityAlt} FT · {daylight.shortLabel}{' '}
-            {formatDurationCompact(daylight.minutesRemaining)}
+            DA {densityAlt} FT · {formatMagneticVariation(position[0], position[1])} ·{' '}
+            {daylight.shortLabel} {formatDurationCompact(daylight.minutesRemaining)}
           </div>
+        </div>
+
+        {feedStatus !== 'VERIFIED_LIVE' && (
+          <div className="text-[11px] font-mono p-2 rounded-lg bg-[#ef4444]/15 border border-[var(--aviation-red)] text-[var(--aviation-red)] font-bold">
+            UNVERIFIED AIRSPACE / TFR FEED: Do not assume empty airspace is clear — confirm active
+            TFRs &amp; NOTAMs via 1800wxbrief.com or tfr.faa.gov before takeoff.
+          </div>
+        )}
+
+        {activeTfrHits.length > 0 && (
+          <div className="text-[11px] font-mono p-2 rounded-lg bg-[var(--aviation-red)] text-white font-bold">
+            ACTIVE FAA TFR CONFLICT: Planned route crosses or nears {activeTfrHits.join(', ')}.
+            Re-route or confirm NOTAM authorization before takeoff!
+          </div>
+        )}
+
+        {(!wxMinimums.meetsMinimums || wxMinimums.severity === 'caution') && (
+          <div
+            className={`text-[11px] font-mono p-2 rounded-lg border ${
+              !wxMinimums.meetsMinimums
+                ? 'bg-[var(--aviation-red)]/15 border-[var(--aviation-red)] text-[var(--aviation-red)] font-bold'
+                : 'bg-[#f5b700]/25 border-[#d97706]'
+            }`}
+          >
+            <strong>VFR Weather Check:</strong> {wxMinimums.summary}
+          </div>
+        )}
+
+        {isHeadwindExcessive && (
+          <div className="text-[11px] font-mono p-2 rounded-lg bg-[var(--aviation-red)]/15 border border-[var(--aviation-red)] text-[var(--aviation-red)] font-bold">
+            <strong>EXCESSIVE WIND FOR AIRCRAFT:</strong> Wind-corrected groundspeed drops to{' '}
+            {windCorrectedGsMph} MPH — high risk of slow/zero headway or fuel exhaustion.
+          </div>
+        )}
+
+        <div className="text-[11px] font-mono opacity-80 flex flex-wrap items-center justify-between gap-2">
+          <span>Weather/Terrain: {weatherSourceLabel}</span>
+          <span>
+            Ground Elev: {weather.fieldElevationFt} FT · Est GS: {windCorrectedGsMph} MPH
+          </span>
         </div>
 
         {highDaWarning && (

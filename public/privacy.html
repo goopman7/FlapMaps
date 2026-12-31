@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlapMaps — Privacy Policy</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #f3ede0;
+      color: #111317;
+      margin: 0;
+      padding: 24px 16px;
+      line-height: 1.6;
+    }
+    .card {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #fffdf7;
+      border: 2px solid #1b1f24;
+      border-radius: 14px;
+      padding: 28px;
+      box-shadow: 0 4px 0 #1b1f24;
+    }
+    h1 { margin-top: 0; letter-spacing: 0.04em; text-transform: uppercase; font-size: 1.5rem; }
+    h2 { margin-top: 1.5rem; font-size: 1.05rem; text-transform: uppercase; color: #0e5a6d; }
+    .meta { font-family: monospace; font-size: 0.85rem; color: #4b525c; }
+    a { color: #0e5a6d; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FlapMaps Privacy Policy</h1>
+    <p class="meta">Version: v2.1-2026-12 &middot; Effective Date: December 31, 2026</p>
+
+    <h2>1. Location Data (Precise &amp; Approximate — Foreground Only)</h2>
+    <p>
+      FlapMaps only requests location access after you accept our Terms and enable GPS tracking. When enabled while the app is open in the
+      foreground, FlapMaps uses <strong>precise GPS location</strong> to display your aircraft position, groundspeed, AGL altitude, Engine-Out
+      Glide Ring, airspace/TFR proximity alerts, sunrise/sunset countdown, and nearby landing spots. If you deny GPS or grant only
+      <strong>approximate location</strong>, FlapMaps continues to work in planning and local Test Flight simulation modes. FlapMaps does
+      <strong>not</strong> track your location in the background when closed and does <strong>not</strong> sell your personal or location data.
+    </p>
+
+    <h2>2. Data Stored Locally on Your Device</h2>
+    <p>
+      Aircraft Hangar specs, multi-flight fuel calibration multipliers, cockpit preferences, hidden Pilot Pins, Terms acceptance timestamps,
+      and offline cached route corridors are stored locally on your device (<code>localStorage</code>) so they remain available aloft without
+      cellular service.
+    </p>
+
+    <h2>3. Data Sent to Cloud &amp; Third-Party Services</h2>
+    <ul>
+      <li><strong>Supabase (Cloud Database):</strong> Receives only records you submit—temporary community Pilot Pins (auto-expiring after
+        6 hours), pin moderation reports, bug/data error reports, and pseudonymous device Terms acceptance timestamps.</li>
+      <li><strong>Map, Weather, Terrain &amp; Airspace Feeds:</strong> Your active map coordinates are sent to basemap providers (CARTO /
+        OpenFreeMap), live weather &amp; terrain elevation APIs (Open-Meteo), public airfield discovery (OpenStreetMap Overpass), and aviation
+        data proxies solely to render your map and flight conditions.</li>
+    </ul>
+
+    <h2>4. Data Retention &amp; Deletion (In-App &amp; Web)</h2>
+    <p>
+      You can wipe all locally stored FlapMaps data at any time inside the app under
+      <strong>Settings &rarr; Report Bug &middot; Legal &middot; Delete Data</strong> or via our standalone
+      <a href="/delete-account.html">Account &amp; Data Deletion page</a>. Community Pilot Pins automatically expire after 6 hours.
+    </p>
+
+    <h2>5. Children's Privacy</h2>
+    <p>
+      FlapMaps is intended for pilots and aviation enthusiasts aged 13 and older and does not knowingly collect personal data from children under 13.
+    </p>
+
+    <p style="margin-top: 24px;">
+      <a href="/terms.html">Terms of Service</a> &middot;
+      <a href="/delete-account.html">Account &amp; Data Deletion</a> &middot;
+      <a href="/">Return to FlapMaps</a>
+    </p>
+  </div>
+</body>
+</html>

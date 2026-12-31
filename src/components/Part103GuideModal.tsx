@@ -46,10 +46,10 @@ export function Part103GuideModal({ onClose }: Part103GuideModalProps) {
               Where &amp; When You Can Fly
             </div>
             <ul className="space-y-1 list-disc list-inside opacity-90">
-              <li><strong>Daylight only:</strong> Sunrise to sunset (+30 min twilight ONLY with 3-SM strobe light)</li>
-              <li><strong>Stay out of blue rings:</strong> No Class B, C, D, or E-to-surface without prior ATC auth</li>
-              <li><strong>Stay out of amber zones:</strong> Never over congested cities or open-air crowds</li>
-              <li><strong>Stay clear of clouds</strong> &amp; yield right-of-way to all other aircraft</li>
+              <li><strong>Daylight (§ 103.11):</strong> Sunrise to sunset (+30 min twilight ONLY with 3-SM strobe in <strong>uncontrolled airspace</strong>)</li>
+              <li><strong>Airspace (§ 103.17–20):</strong> No Class A/B/C/D, Surface Class E, Restricted, or TFRs without prior ATC auth</li>
+              <li><strong>Congested (§ 103.15):</strong> Never over cities, towns, or open-air crowds</li>
+              <li><strong>Visibility (§ 103.21–23):</strong> Visual surface reference, clear of clouds, &ge;1 SM vis in Class G (&le;1,200 ft AGL)</li>
             </ul>
           </div>
         </div>
@@ -71,9 +71,10 @@ export function Part103GuideModal({ onClose }: Part103GuideModalProps) {
             stops.
           </p>
           <p className="opacity-90">
-            <strong>3. Drop Live Pilot Reports &amp; Pitstops:</strong> Tap <strong>REPORT</strong>{' '}
-            on the map to share Pilot Pins for rotor wind, fog, or Mogas fuel, and tap any airport
-            badge to add an optional fuel pitstop.
+            <strong>3. In-Flight Pitstops &amp; Live Pilot Reports:</strong> While flying, tap{' '}
+            <strong>PITSTOP</strong> right above <strong>REPORT</strong> to view nearby landing
+            spots sorted by range &amp; fuel availability—add a stop onto your route or go direct
+            without triggering any emergency beacon.
           </p>
           <p className="opacity-90">
             <strong>4. Emergency Directions &amp; 20% Low-Fuel Auto-Divert:</strong> Airspace,
