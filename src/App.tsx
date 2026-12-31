@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Fuel,
   MapPin,
@@ -133,7 +135,9 @@ export default function App() {
   const [theme, setTheme] = useState<'day' | 'night'>('day');
   const [windowMode, setWindowMode] = useState<WindowMode>('full');
   const [flightMode, setFlightMode] = useState<FlightMode>('planning');
-  const [boardCollapsed, setBoardCollapsed] = useState(false);
+  const [boardCollapsed, setBoardCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 1024
+  );
   const [proLayer, setProLayer] = useState(false);
 
   // Persisted QoL & Safety Settings
@@ -1768,7 +1772,7 @@ export default function App() {
             lat: position[0],
             lon: position[1],
             aircraft_name: aircraft.name,
-            app_version: 'v6',
+            app_version: 'v9',
           });
         } catch {
           // Table may not be initialized yet
@@ -2012,7 +2016,7 @@ export default function App() {
       )}
 
       <div className="relative flex-1 min-h-0 flex flex-col lg:flex-row gap-2">
-        <div className="flex-1 min-h-0 relative">
+        <div className="flex-1 min-h-[160px] relative">
           <FlightMap
             theme={theme}
             nightHighContrast={nightHighContrast}
@@ -2125,12 +2129,42 @@ export default function App() {
           )}
         </div>
 
-        {/* Right Side Departure Board (Planning Mode Only, Collapsible) */}
+        {/* Mobile Collapsed Bottom Bar (Planning Mode Only — keeps map open + 1-tap Preflight & Go) */}
+        {showSideBoard && boardCollapsed && (
+          <div className="lg:hidden enamel-plate rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setBoardCollapsed(false)}
+              className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <ChevronUp className="w-4 h-4 text-[var(--tower-teal)] shrink-0" />
+              <div className="min-w-0">
+                <div className="font-display text-xs font-bold tracking-wider uppercase truncate">
+                  DEPARTURE BOARD
+                </div>
+                <div className="text-[10px] font-mono opacity-80 truncate">
+                  {snappedLandingZone ? `${snappedLandingZone.code} · ` : ''}
+                  {plannedRoute.totalMiles} MI · {plannedRoute.estimatedHours} HRS
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPreflight(true)}
+              className="px-3 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--radar-green)] text-white font-display text-xs font-bold uppercase tracking-wider shadow cursor-pointer shrink-0 flex items-center gap-1 whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              PREFLIGHT &amp; GO
+            </button>
+          </div>
+        )}
+
+        {/* Right Side / Mobile Drawer Departure Board (Unclipped Sticky Header + Scrollable Body) */}
         {showSideBoard && !boardCollapsed && (
-          <aside className="enamel-plate lg:w-76 rounded-xl p-3 flex flex-col gap-2.5 max-h-56 lg:max-h-none overflow-y-auto shrink-0">
-            <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)] pb-1.5">
+          <aside className="enamel-plate lg:w-76 rounded-xl flex flex-col max-h-[44dvh] lg:max-h-none overflow-hidden shrink-0">
+            <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)] px-3 py-2 shrink-0 bg-[var(--bg-panel)]">
               <span className="font-display text-sm font-bold tracking-widest uppercase flex items-center gap-1.5">
-                <Navigation className="w-4 h-4 text-[var(--tower-teal)]" />
+                <Navigation className="w-4 h-4 text-[var(--tower-teal)] shrink-0" />
                 DEPARTURE BOARD
               </span>
               <div className="flex items-center gap-1">
@@ -2144,12 +2178,15 @@ export default function App() {
                 <button
                   onClick={() => setBoardCollapsed(true)}
                   title="Collapse panel for full-screen map"
-                  className="hidden lg:flex p-1 rounded border border-[var(--border-bezel)] bg-[var(--bg-chassis)] cursor-pointer"
+                  className="flex items-center gap-0.5 px-1.5 py-1 rounded border border-[var(--border-bezel)] bg-[var(--bg-chassis)] cursor-pointer font-display text-[10px] font-bold uppercase"
                 >
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronDown className="w-3.5 h-3.5 lg:hidden" />
+                  <ChevronRight className="w-3.5 h-3.5 hidden lg:block" />
                 </button>
               </div>
             </div>
+
+            <div className="p-3 flex-1 min-h-0 overflow-y-auto flex flex-col gap-2.5">
 
             {/* Quick Airport / Free Landing Zone Search */}
             <div className="relative">
@@ -2384,6 +2421,7 @@ export default function App() {
                 </span>
               </div>
             )}
+            </div>
           </aside>
         )}
       </div>

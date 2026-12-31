@@ -1343,7 +1343,7 @@ export function FlightMap({
 
       {/* Top-Left Planning Mode Hint Pill */}
       {flightMode === 'planning' && !mapToast && (
-        <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0b1220]/90 text-[#f8fafc] border border-[var(--runway-yellow)]/80 text-[11px] font-mono shadow">
+        <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0b1220]/90 text-[#f8fafc] border border-[var(--runway-yellow)]/80 text-[11px] font-mono shadow max-w-[calc(100%-54px)]">
           <MapPin className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
           <span>
             {autoSnapLanding
@@ -1403,7 +1403,7 @@ export function FlightMap({
             LEGEND
           </button>
         ) : (
-          <div className="enamel-plate rounded-xl p-3 w-76 shadow-2xl space-y-2 text-xs">
+          <div className="enamel-plate rounded-xl p-3 w-[min(19rem,calc(100vw-2.5rem))] shadow-2xl space-y-2 text-xs">
             <div className="flex items-center justify-between border-b border-[var(--border-bezel)]/40 pb-1">
               <span className="font-display font-bold tracking-widest uppercase text-xs">
                 MAP BUBBLES &amp; SYMBOLS
