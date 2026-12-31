@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Oswald", sans-serif;
+  --font-sans: "B612", system-ui, sans-serif;
+  --font-mono: "B612 Mono", monospace;
+}
+
+:root {
+  --bg-chassis: #f3ede0;
+  --bg-panel: #e7decb;
+  --border-bezel: #1b1f24;
+  --text-primary: #111317;
+  --text-muted: #4b525c;
+
+  --flap-bg-top: #1a1e24;
+  --flap-bg-bottom: #111418;
+  --flap-text: #ffffff;
+  --flap-hinge: #050608;
+
+  --tower-teal: #0e5a6d;
+  --runway-yellow: #f5b700;
+  --aviation-red: #d9381e;
+  --radar-green: #16803c;
+}
+
+[data-theme="night"] {
+  --bg-chassis: #14171b;
+  --bg-panel: #1d2228;
+  --border-bezel: #475569;
+  --text-primary: #f7f2e4;
+  --text-muted: #9aa5b1;
+
+  --flap-bg-top: #0f1216;
+  --flap-bg-bottom: #080a0d;
+  --flap-text: #f7f2e4;
+  --flap-hinge: #000000;
+
+  --tower-teal: #0f766e;
+  --runway-yellow: #ffb000;
+  --aviation-red: #ff3b30;
+  --radar-green: #30e87a;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-chassis);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.split-flap {
+  position: relative;
+  background: linear-gradient(
+    to bottom,
+    var(--flap-bg-top) 0%,
+    var(--flap-bg-top) 49%,
+    var(--flap-hinge) 49.5%,
+    var(--flap-hinge) 51.5%,
+    var(--flap-bg-bottom) 52%,
+    var(--flap-bg-bottom) 100%
+  );
+  color: var(--flap-text);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  border: 2px solid var(--border-bezel);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 0 var(--border-bezel);
+}
+
+.split-flap::before,
+.split-flap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 7px;
+  transform: translateY(-50%);
+  background: #64748b;
+  border-radius: 1px;
+}
+.split-flap::before { left: 2px; }
+.split-flap::after { right: 2px; }
+
+.enamel-plate {
+  background-color: var(--bg-panel);
+  border: 2px solid var(--border-bezel);
+  box-shadow: 0 3px 0 var(--border-bezel);
+}
+
+.runway-stripe-caution {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #f5b700,
+    #f5b700 10px,
+    #111317 10px,
+    #111317 20px
+  );
+}
+
+.runway-stripe-danger {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #d9381e,
+    #d9381e 10px,
+    #ffffff 10px,
+    #ffffff 20px
+  );
+}
+
+@keyframes rotorSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.rotor-spin {
+  transform-origin: center;
+  animation: rotorSpin 0.45s linear infinite;
+}
