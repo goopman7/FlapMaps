@@ -25,8 +25,8 @@ import {
   STARTER_PIT_STOPS,
   evaluateAirspacePermission,
   haversineMiles,
+  isLandingSpotSuitableForCraft,
   type PitStop,
-  type SafeRouteResult,
 } from '../lib/flightRouter';
 import { getAircraftSvg } from '../utils/aircraftIcons';
 import type { FlightMode } from './DashCluster';
@@ -54,6 +54,7 @@ export interface MapToastAlert {
   title: string;
   subtitle: string;
   vehicleLine: string;
+  emergencyDirections?: string;
   durationMs: number;
 }
 
@@ -64,6 +65,8 @@ interface FlightMapProps {
   isSimulating: boolean;
   simSpeedMultiplier: number;
   autoSnapLanding: boolean;
+  avoidControlledAirspace: boolean;
+  emergencyDirectionsEnabled: boolean;
   showGlideRing: boolean;
   glideRadiusMiles: number;
   aircraft: AircraftProfile;
@@ -74,7 +77,8 @@ interface FlightMapProps {
   nextCueLabel: string;
   distanceToDestMi: number;
   safeRangeMiles: number;
-  route: SafeRouteResult;
+  routeWaypoints: [number, number][];
+  manualPitStopCodes: string[];
   divertTarget: [number, number] | null;
   pins: CommunityPin[];
   liveAirspaceGeoJson: GeoJSON.FeatureCollection | null;
@@ -82,10 +86,12 @@ interface FlightMapProps {
   onDismissToast: () => void;
   onMapClickSetDestination: (lat: number, lon: number) => void;
   onSelectAirportDirect: (stop: PitStop) => void;
-  onSubmitWazeReport: (type: PilotReportType) => void;
+  onToggleManualPitStop: (stop: PitStop) => void;
+  onSubmitPilotReport: (type: PilotReportType) => void;
   onCycleSimSpeed: () => void;
   onToggleSimulate: () => void;
   onEmergencyDivert: () => void;
+  onCancelDivert: () => void;
   onEndTrip: () => void;
 }
 
@@ -147,6 +153,8 @@ export function FlightMap({
   isSimulating,
   simSpeedMultiplier,
   autoSnapLanding,
+  avoidControlledAirspace,
+  emergencyDirectionsEnabled,
   showGlideRing,
   glideRadiusMiles,
   aircraft,
@@ -157,7 +165,8 @@ export function FlightMap({
   nextCueLabel,
   distanceToDestMi,
   safeRangeMiles,
-  route,
+  routeWaypoints,
+  manualPitStopCodes,
   divertTarget,
   pins,
   liveAirspaceGeoJson,
@@ -165,10 +174,12 @@ export function FlightMap({
   onDismissToast,
   onMapClickSetDestination,
   onSelectAirportDirect,
-  onSubmitWazeReport,
+  onToggleManualPitStop,
+  onSubmitPilotReport,
   onCycleSimSpeed,
   onToggleSimulate,
   onEmergencyDivert,
+  onCancelDivert,
   onEndTrip,
 }: FlightMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -188,9 +199,13 @@ export function FlightMap({
   const airportMarkersRef = useRef<maplibregl.Marker[]>([]);
   const pinMarkersRef = useRef<maplibregl.Marker[]>([]);
   const flightModeRef = useRef<FlightMode>(flightMode);
+  const prevFlightModeRef = useRef<FlightMode>(flightMode);
+  const initialZoomAnimUntilRef = useRef<number>(0);
   const aircraftRef = useRef<AircraftProfile>(aircraft);
+  const avoidControlledRef = useRef<boolean>(avoidControlledAirspace);
   const onDestClickRef = useRef(onMapClickSetDestination);
   const onAirportSelectRef = useRef(onSelectAirportDirect);
+  const onTogglePitStopRef = useRef(onToggleManualPitStop);
 
   const [isFollowing, setIsFollowing] = useState(true);
   const [trackUp, setTrackUp] = useState(false);
@@ -200,15 +215,41 @@ export function FlightMap({
 
   flightModeRef.current = flightMode;
   aircraftRef.current = aircraft;
+  avoidControlledRef.current = avoidControlledAirspace;
   onDestClickRef.current = onMapClickSetDestination;
   onAirportSelectRef.current = onSelectAirportDirect;
+  onTogglePitStopRef.current = onToggleManualPitStop;
 
+  // On entering Travel Mode, smoothly zoom in to aircraft icon (still freely zoomable mid-flight!)
   useEffect(() => {
+    const map = mapRef.current;
+    const prevMode = prevFlightModeRef.current;
+    prevFlightModeRef.current = flightMode;
+
     if (flightMode === 'travel') {
       setIsFollowing(true);
       setTrackUp(true);
+      if (prevMode !== 'travel' && map) {
+        const targetZoom = Math.max(map.getZoom(), 12.6);
+        initialZoomAnimUntilRef.current = Date.now() + 750;
+        map.easeTo({
+          center: [position[1], position[0]],
+          zoom: targetZoom,
+          bearing: headingDeg,
+          padding: { top: 125, bottom: 0, left: 0, right: 0 },
+          duration: 700,
+        });
+      }
     } else {
       setTrackUp(false);
+      if (prevMode === 'travel' && map) {
+        initialZoomAnimUntilRef.current = Date.now() + 550;
+        map.easeTo({
+          bearing: 0,
+          padding: { top: 0, bottom: 0, left: 0, right: 0 },
+          duration: 500,
+        });
+      }
     }
   }, [flightMode]);
 
@@ -226,6 +267,7 @@ export function FlightMap({
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 
+    // Only pause follow-cam on manual pan drag — zooming stays centered & unlocked!
     map.on('dragstart', () => {
       setIsFollowing(false);
     });
@@ -239,7 +281,11 @@ export function FlightMap({
       if (features.length > 0 && features[0].properties?.id) {
         const zone = STARTER_HAZARD_ZONES.find((z) => z.id === features[0].properties?.id);
         if (zone) {
-          const perm = evaluateAirspacePermission(zone, aircraftRef.current);
+          const perm = evaluateAirspacePermission(
+            zone,
+            aircraftRef.current,
+            avoidControlledRef.current
+          );
           const badgeBg =
             perm.status === 'PROHIBITED'
               ? '#d9381e'
@@ -247,7 +293,7 @@ export function FlightMap({
               ? '#d97706'
               : '#0e5a6d';
 
-          new maplibregl.Popup({ closeButton: true, maxWidth: '270px' })
+          new maplibregl.Popup({ closeButton: true, maxWidth: '280px' })
             .setLngLat(e.lngLat)
             .setHTML(`
               <div style="font-family:monospace; color:#111317; font-size:12px;">
@@ -298,7 +344,7 @@ export function FlightMap({
     map.setStyle(getBasemapStyleUrl(theme));
   }, [theme]);
 
-  // Draw / update GeoJSON overlays (Airspace, Engine-Out Glide Ring, Fuel Range, VFR Route, Divert)
+  // Draw / update static & route GeoJSON overlays (Hazards, Live FAA Airspace, VFR Route, Divert)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
@@ -392,91 +438,20 @@ export function FlightMap({
       }
     }
 
-    // Engine-Out Safe Glide Ring around aircraft
-    const glideGeoJson: GeoJSON.FeatureCollection = {
-      type: 'FeatureCollection',
-      features: showGlideRing
-        ? [
-            {
-              type: 'Feature',
-              properties: {},
-              geometry: {
-                type: 'Polygon',
-                coordinates: [makeCirclePolygon(position[0], position[1], glideRadiusMiles, 36)],
-              },
-            },
-          ]
-        : [],
-    };
-
-    if (map.getSource('glide-ring')) {
-      (map.getSource('glide-ring') as maplibregl.GeoJSONSource).setData(glideGeoJson);
-    } else {
-      map.addSource('glide-ring', { type: 'geojson', data: glideGeoJson });
-      map.addLayer({
-        id: 'glide-ring-fill',
-        type: 'fill',
-        source: 'glide-ring',
-        paint: {
-          'fill-color': '#22c55e',
-          'fill-opacity': 0.1,
-        },
-      });
-      map.addLayer({
-        id: 'glide-ring-line',
-        type: 'line',
-        source: 'glide-ring',
-        paint: {
-          'line-color': '#16a34a',
-          'line-width': 2,
-          'line-dasharray': [2, 2],
-        },
-      });
-    }
-
-    // Safe Fuel Range Circle
-    const rangeGeoJson: GeoJSON.FeatureCollection = {
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'Polygon',
-            coordinates: [makeCirclePolygon(position[0], position[1], Math.max(5, safeRangeMiles))],
-          },
-        },
-      ],
-    };
-
-    if (map.getSource('fuel-range')) {
-      (map.getSource('fuel-range') as maplibregl.GeoJSONSource).setData(rangeGeoJson);
-    } else {
-      map.addSource('fuel-range', { type: 'geojson', data: rangeGeoJson });
-      map.addLayer({
-        id: 'fuel-range-line',
-        type: 'line',
-        source: 'fuel-range',
-        paint: {
-          'line-color': '#0e7490',
-          'line-width': 2.2,
-          'line-dasharray': [5, 4],
-          'line-opacity': 0.85,
-        },
-      });
-    }
-
-    // Active VFR Route Line
-    const routeCoords = route.waypoints.map(([lat, lon]) => [lon, lat]);
+    // Active VFR Route Line (sliced cleanly from aircraft nose during flight)
+    const routeCoords = routeWaypoints.map(([lat, lon]) => [lon, lat]);
     const routeGeoJson: GeoJSON.FeatureCollection = {
       type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: routeCoords },
-        },
-      ],
+      features:
+        routeCoords.length >= 2
+          ? [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: routeCoords },
+              },
+            ]
+          : [],
     };
 
     if (map.getSource('vfr-route')) {
@@ -487,19 +462,21 @@ export function FlightMap({
         id: 'vfr-route-casing',
         type: 'line',
         source: 'vfr-route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#111418',
           'line-width': 6,
-          'line-opacity': 0.8,
+          'line-opacity': 0.82,
         },
       });
       map.addLayer({
         id: 'vfr-route-core',
         type: 'line',
         source: 'vfr-route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#f5b700',
-          'line-width': 3.2,
+          'line-width': 3.4,
         },
       });
     }
@@ -532,6 +509,7 @@ export function FlightMap({
         id: 'divert-route-line',
         type: 'line',
         source: 'divert-route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#ef4444',
           'line-width': 4,
@@ -539,33 +517,28 @@ export function FlightMap({
         },
       });
     }
-  }, [
-    styleVersion,
-    position,
-    safeRangeMiles,
-    showGlideRing,
-    glideRadiusMiles,
-    route,
-    divertTarget,
-    liveAirspaceGeoJson,
-    proLayer,
-  ]);
+  }, [styleVersion, routeWaypoints, divertTarget, position, liveAirspaceGeoJson, proLayer]);
 
-  // Render Airport / Free Landing Zone ICAO Badges with 1-Tap "FLY HERE" button inside Popup
+  // Render Airport / Free Landing Zone ICAO Badges with "SET AS DESTINATION" & "+ ADD FUEL PITSTOP"
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
+    const manualSet = new Set(manualPitStopCodes);
+
     airportMarkersRef.current.forEach((m) => m.remove());
     airportMarkersRef.current = STARTER_PIT_STOPS.map((stop) => {
-      const borderCol = stop.isFreeLanding ? '#22c55e' : '#f5b700';
+      const isPitStop = manualSet.has(stop.code);
+      const fitsCraft = isLandingSpotSuitableForCraft(stop, aircraft);
+      const borderCol = isPitStop ? '#38bdf8' : stop.isFreeLanding ? '#22c55e' : '#f5b700';
+
       const el = document.createElement('div');
       el.style.cursor = 'pointer';
       el.innerHTML = `
-        <div style="background:#111418; color:#ffffff; border:1.5px solid ${borderCol};
+        <div style="background:${isPitStop ? '#0e5a6d' : '#111418'}; color:#ffffff; border:1.5px solid ${borderCol};
                     font:700 10px/1 'B612 Mono', monospace; padding:3px 5px; border-radius:4px;
-                    box-shadow:0 2px 5px rgba(0,0,0,0.65); letter-spacing:0.04em;">
-          ${stop.code}
+                    box-shadow:0 2px 5px rgba(0,0,0,0.65); letter-spacing:0.04em; opacity:${fitsCraft ? '1' : '0.72'};">
+          ${isPitStop ? '⛽ ' : ''}${stop.code}
         </div>
       `;
 
@@ -575,18 +548,28 @@ export function FlightMap({
       popupContent.style.fontSize = '12px';
       popupContent.innerHTML = `
         <div style="font-weight:700;">${stop.code} — ${stop.name}</div>
-        <div style="display:inline-block; margin-top:3px; padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${stop.isFreeLanding ? '#16803c' : '#d97706'}; color:#fff;">
-          ${stop.landingFeeNote}
+        <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;">
+          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${stop.isFreeLanding ? '#16803c' : '#d97706'}; color:#fff;">
+            ${stop.landingFeeNote}
+          </span>
+          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${fitsCraft ? '#0e5a6d' : '#b91c1c'}; color:#fff;">
+            ${fitsCraft ? 'FITS CRAFT' : 'CHECK CRAFT FIT'}
+          </span>
         </div>
-        <div style="font-size:11px; margin-top:4px;">Surface: ${stop.surface} · Elev: ${stop.elevationFt} ft</div>
+        <div style="font-size:11px; margin-top:4px;">Surface: ${stop.surface} (${stop.runwayLengthFt} ft) · Elev: ${stop.elevationFt} ft</div>
         <div style="font-size:11px;">CTAF: <strong>${stop.ctafFreq}</strong> · Fuel: ${stop.fuelType}</div>
         <div style="font-size:11px; margin-top:4px; opacity:0.85;">${stop.notes}</div>
-        <button type="button" class="fly-here-btn" style="margin-top:7px; width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:#16803c; color:#fff; font-weight:700; font-size:11px; cursor:pointer;">
-          SET AS DESTINATION
-        </button>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:7px;">
+          <button type="button" class="fly-here-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:#16803c; color:#fff; font-weight:700; font-size:11px; cursor:pointer;">
+            SET AS DESTINATION
+          </button>
+          <button type="button" class="pitstop-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:${isPitStop ? '#d9381e' : '#f5b700'}; color:${isPitStop ? '#fff' : '#111317'}; font-weight:700; font-size:11px; cursor:pointer;">
+            ${isPitStop ? 'REMOVE FUEL PITSTOP' : '+ ADD OPTIONAL FUEL PITSTOP'}
+          </button>
+        </div>
       `;
 
-      const popup = new maplibregl.Popup({ offset: 14, maxWidth: '250px' }).setDOMContent(
+      const popup = new maplibregl.Popup({ offset: 14, maxWidth: '265px' }).setDOMContent(
         popupContent
       );
 
@@ -598,14 +581,22 @@ export function FlightMap({
         });
       }
 
+      const pitBtn = popupContent.querySelector('.pitstop-btn') as HTMLButtonElement | null;
+      if (pitBtn) {
+        pitBtn.addEventListener('click', () => {
+          onTogglePitStopRef.current(stop);
+          popup.remove();
+        });
+      }
+
       return new maplibregl.Marker({ element: el })
         .setLngLat([stop.lon, stop.lat])
         .setPopup(popup)
         .addTo(map);
     });
-  }, [styleVersion]);
+  }, [styleVersion, manualPitStopCodes, aircraft]);
 
-  // Render Waze Community Pilot Pins
+  // Render Live Pilot Report Pins
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -645,7 +636,7 @@ export function FlightMap({
     });
   }, [pins, styleVersion]);
 
-  // Zero-flicker Persistent Destination Marker (Updates DOM text & position smoothly)
+  // Zero-flicker Persistent Destination Marker
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -690,7 +681,7 @@ export function FlightMap({
     destMarkerRef.current.setLngLat([destination[1], destination[0]]);
   }, [destination, position, flightMode, snappedLandingZone, styleVersion]);
 
-  // Effect A: Update Aircraft SVG ONLY when icon type or livery color changes (keeps helicopter rotor spinning smoothly!)
+  // Effect A: Update Aircraft SVG when icon type, livery color, or forward cone visibility changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -702,7 +693,13 @@ export function FlightMap({
       planeElRef.current = el;
     }
 
-    planeElRef.current.innerHTML = getAircraftSvg(aircraft.iconType, aircraft.liveryColor, 56, true);
+    planeElRef.current.innerHTML = getAircraftSvg(
+      aircraft.iconType,
+      aircraft.liveryColor,
+      56,
+      true,
+      aircraft.headingConeVisibility
+    );
 
     if (!planeMarkerRef.current) {
       planeMarkerRef.current = new maplibregl.Marker({
@@ -714,43 +711,142 @@ export function FlightMap({
         .setRotation(headingDeg)
         .addTo(map);
     }
-  }, [aircraft.iconType, aircraft.liveryColor, styleVersion]);
+  }, [aircraft.iconType, aircraft.liveryColor, aircraft.headingConeVisibility, styleVersion]);
 
-  // Effect B: Smoothly Move Aircraft Marker & Centered Follow-Cam
+  // Effect B: Lockstep Frame Sync — Moves Aircraft Marker, Green Dotted Glide Ring, Fuel Ring, & Camera Together
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !planeMarkerRef.current) return;
+    if (!map) return;
 
-    planeMarkerRef.current.setLngLat([position[1], position[0]]);
-    planeMarkerRef.current.setRotation(headingDeg);
-
-    if (isFollowing) {
-      map.easeTo({
-        center: [position[1], position[0]],
-        bearing: trackUp ? headingDeg : 0,
-        padding: trackUp
-          ? { top: 135, bottom: 0, left: 0, right: 0 }
-          : { top: 0, bottom: 0, left: 0, right: 0 },
-        duration: 480,
-        easing: (t) => t,
-      });
+    if (planeMarkerRef.current) {
+      planeMarkerRef.current.setLngLat([position[1], position[0]]);
+      planeMarkerRef.current.setRotation(headingDeg);
     }
-  }, [position, headingDeg, isFollowing, trackUp]);
+
+    if (styleReadyRef.current) {
+      // Update Green Dotted Engine-Out Glide Ring in lockstep with aircraft position
+      const glideGeoJson: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: showGlideRing
+          ? [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: {
+                  type: 'Polygon',
+                  coordinates: [makeCirclePolygon(position[0], position[1], glideRadiusMiles, 40)],
+                },
+              },
+            ]
+          : [],
+      };
+
+      if (map.getSource('glide-ring')) {
+        (map.getSource('glide-ring') as maplibregl.GeoJSONSource).setData(glideGeoJson);
+      } else {
+        map.addSource('glide-ring', { type: 'geojson', data: glideGeoJson });
+        map.addLayer({
+          id: 'glide-ring-fill',
+          type: 'fill',
+          source: 'glide-ring',
+          paint: {
+            'fill-color': '#22c55e',
+            'fill-opacity': 0.12,
+          },
+        });
+        map.addLayer({
+          id: 'glide-ring-line',
+          type: 'line',
+          source: 'glide-ring',
+          paint: {
+            'line-color': '#16a34a',
+            'line-width': 2.4,
+            'line-dasharray': [2, 2],
+          },
+        });
+      }
+
+      // Update Teal Safe Fuel Range Circle in lockstep with aircraft position
+      const rangeGeoJson: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {},
+            geometry: {
+              type: 'Polygon',
+              coordinates: [makeCirclePolygon(position[0], position[1], Math.max(5, safeRangeMiles))],
+            },
+          },
+        ],
+      };
+
+      if (map.getSource('fuel-range')) {
+        (map.getSource('fuel-range') as maplibregl.GeoJSONSource).setData(rangeGeoJson);
+      } else {
+        map.addSource('fuel-range', { type: 'geojson', data: rangeGeoJson });
+        map.addLayer({
+          id: 'fuel-range-line',
+          type: 'line',
+          source: 'fuel-range',
+          paint: {
+            'line-color': '#0e7490',
+            'line-width': 2.2,
+            'line-dasharray': [5, 4],
+            'line-opacity': 0.85,
+          },
+        });
+      }
+    }
+
+    // Follow-cam without overriding pilot's zoom level; synchronous jumpTo during rAF sim prevents ring lag!
+    if (isFollowing && Date.now() >= initialZoomAnimUntilRef.current) {
+      const padding = trackUp
+        ? { top: 125, bottom: 0, left: 0, right: 0 }
+        : { top: 0, bottom: 0, left: 0, right: 0 };
+
+      if (isSimulating) {
+        map.jumpTo({
+          center: [position[1], position[0]],
+          bearing: trackUp ? headingDeg : 0,
+          padding,
+        });
+      } else {
+        map.easeTo({
+          center: [position[1], position[0]],
+          bearing: trackUp ? headingDeg : 0,
+          padding,
+          duration: 320,
+        });
+      }
+    }
+  }, [
+    styleVersion,
+    position,
+    headingDeg,
+    isFollowing,
+    trackUp,
+    isSimulating,
+    showGlideRing,
+    glideRadiusMiles,
+    safeRangeMiles,
+  ]);
 
   const handleRecenter = () => {
     setIsFollowing(true);
+    initialZoomAnimUntilRef.current = Date.now() + 480;
     mapRef.current?.easeTo({
       center: [position[1], position[0]],
       bearing: trackUp ? headingDeg : 0,
       padding: trackUp
-        ? { top: 135, bottom: 0, left: 0, right: 0 }
+        ? { top: 125, bottom: 0, left: 0, right: 0 }
         : { top: 0, bottom: 0, left: 0, right: 0 },
       duration: 450,
     });
   };
 
   const handleQuickReport = (type: PilotReportType) => {
-    onSubmitWazeReport(type);
+    onSubmitPilotReport(type);
     setReportSheetOpen(false);
   };
 
@@ -758,7 +854,7 @@ export function FlightMap({
     <div className="relative w-full h-full rounded-xl overflow-hidden border-2 border-[var(--border-bezel)] shadow-md">
       <div ref={containerRef} className="w-full h-full" />
 
-      {/* 5-Second Auto-Dismissing Map Alert Pop-up */}
+      {/* 5-Second Auto-Dismissing Map Alert Pop-up (with optional Emergency Directions) */}
       {mapToast && (
         <div
           key={mapToast.id}
@@ -784,7 +880,7 @@ export function FlightMap({
                 ) : (
                   <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-[var(--runway-yellow)]" />
                 )}
-                <div className="min-w-0 space-y-0.5">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="px-1.5 py-0.5 rounded bg-black/30 font-display text-[10px] font-bold uppercase tracking-wider">
                       {mapToast.badge}
@@ -799,6 +895,14 @@ export function FlightMap({
                   <div className="text-[11px] font-bold leading-snug">
                     {mapToast.vehicleLine}
                   </div>
+                  {emergencyDirectionsEnabled && mapToast.emergencyDirections && (
+                    <div className="mt-1 p-1.5 rounded bg-black/25 border border-white/20 text-[11px] leading-snug">
+                      <span className="font-display font-bold uppercase tracking-wider text-[10px] block opacity-90">
+                        HOW TO HANDLE:
+                      </span>
+                      <span>{mapToast.emergencyDirections}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -821,7 +925,7 @@ export function FlightMap({
         </div>
       )}
 
-      {/* Waze-Style Next-Turn / Guidance Pill in Travel Mode (hidden while 5s toast is shown) */}
+      {/* Next-Turn Guidance Pill in Travel Mode (hidden while 5s toast is shown) */}
       {flightMode === 'travel' && !mapToast && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[#111418]/92 text-[#f7f2e4] border-2 border-[var(--runway-yellow)] shadow-xl max-w-[92%]">
           <span className="flex items-center gap-1 font-mono text-xs font-bold text-[var(--runway-yellow)] shrink-0">
@@ -840,13 +944,20 @@ export function FlightMap({
         </div>
       )}
 
+      {/* Test Flight Local Simulation Watermark Badge */}
+      {isSimulating && (
+        <div className="absolute top-14 left-2.5 z-10 pointer-events-none px-2.5 py-1 rounded-lg bg-[#111418]/90 text-[var(--runway-yellow)] border border-[var(--runway-yellow)] text-[10px] font-mono font-bold shadow">
+          TEST FLIGHT SIM — NO SIGNALS TRANSMITTED
+        </div>
+      )}
+
       {/* Top-Left Planning Mode Hint Pill */}
       {flightMode === 'planning' && !mapToast && (
         <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#111418]/85 text-[#f7f2e4] border border-[var(--runway-yellow)]/70 text-[11px] font-mono shadow">
           <MapPin className="w-3.5 h-3.5 text-[var(--runway-yellow)] shrink-0" />
           <span>
             {autoSnapLanding
-              ? 'Tap map: pin snaps to safest FREE landing strip'
+              ? `Tap map: snaps to safest FREE LZ for ${aircraft.name.split('(')[0].trim()}`
               : 'Tap map or drag DEST pin to set exact route'}
           </span>
         </div>
@@ -932,26 +1043,26 @@ export function FlightMap({
                 <span className="px-1 py-0.5 rounded bg-[#111418] text-white border border-[#22c55e] font-mono text-[9px] font-bold shrink-0">
                   KAJR
                 </span>
-                <span><strong>Green-Rim ICAO:</strong> FREE Landing Zones (tap to fly there)</span>
+                <span><strong>Green-Rim ICAO:</strong> FREE Landing Zones (tap to fly or add pitstop)</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="w-4 h-4 rounded-full bg-[#16a34a] text-white font-mono text-[9px] font-bold flex items-center justify-center border border-white shrink-0">
                   W
                 </span>
-                <span><strong>Waze Pins (W/C/F/LZ/!):</strong> Live Pilot Reports</span>
+                <span><strong>Pilot Pins (W/C/F/LZ/!):</strong> Live Pilot Reports</span>
               </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Bottom-Right Waze-Style 1-Tap Pilot Report FAB + Glove-Friendly Picker */}
+      {/* Bottom-Right 1-Tap Pilot Report FAB + Glove-Friendly Picker */}
       <div className="absolute bottom-3 right-3 z-20 flex flex-col items-end gap-2">
         {reportSheetOpen && (
           <div className="enamel-plate rounded-2xl p-2.5 w-60 shadow-2xl space-y-2">
             <div className="flex items-center justify-between border-b border-[var(--border-bezel)]/40 pb-1">
               <span className="font-display text-xs font-bold uppercase tracking-wider">
-                DROP WAZE PILOT REPORT
+                DROP PILOT REPORT PIN
               </span>
               <button
                 onClick={() => setReportSheetOpen(false)}
@@ -1035,13 +1146,24 @@ export function FlightMap({
             </button>
           )}
 
-          <button
-            onClick={onEmergencyDivert}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--aviation-red)] text-white font-display text-xs font-bold uppercase cursor-pointer"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            DIVERT
-          </button>
+          {divertTarget ? (
+            <button
+              onClick={onCancelDivert}
+              title="Resume your original planned route"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f59e0b] text-[#111317] font-display text-xs font-bold uppercase cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              RESUME ROUTE
+            </button>
+          ) : (
+            <button
+              onClick={onEmergencyDivert}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--aviation-red)] text-white font-display text-xs font-bold uppercase cursor-pointer"
+            >
+              <Radio className="w-3.5 h-3.5" />
+              DIVERT
+            </button>
+          )}
 
           <button
             onClick={onEndTrip}

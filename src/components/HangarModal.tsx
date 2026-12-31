@@ -1,6 +1,10 @@
 import { useState } from 'react';
-import { Plane, ShieldCheck, X } from 'lucide-react';
-import { STARTER_AIRCRAFT, type AircraftProfile } from '../lib/flightPhysics';
+import { Eye, Fuel, Plane, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import {
+  STARTER_AIRCRAFT,
+  type AircraftProfile,
+  type FuelCalibrationEntry,
+} from '../lib/flightPhysics';
 import {
   AIRCRAFT_ICON_OPTIONS,
   LIVERY_COLORS,
@@ -9,23 +13,31 @@ import {
 
 interface HangarModalProps {
   profile: AircraftProfile;
+  fuelCalibration: FuelCalibrationEntry;
+  onResetFuelCalibration: (aircraftId: string) => void;
   onChange: (updated: AircraftProfile) => void;
   onClose: () => void;
 }
 
 const CATEGORY_RULE_SUMMARY: Record<AircraftProfile['category'], string> = {
   part103:
-    'Part 103 Rules: Auto-avoids Class B/C/D, Restricted, & Congested Areas. Prior ATC auth required for controlled airspace.',
+    'Part 103 Rules: Always avoids Class B/C/D, Restricted, & Congested Areas. Snaps to ultralight-friendly turf & open public strips.',
   paramotor:
-    'Paramotor (Part 103): Auto-avoids Class B/C/D, Restricted, Congested Areas, & Ridge Rotors.',
+    'Paramotor (Part 103): Always avoids Class B/C/D, Restricted, Congested Areas, & Ridge Rotors. Prefers open meadows & grass LZs.',
   helicopter:
-    'Light Helicopter: Auto-avoids Restricted & Class B; alerts for Class C/D 2-way radio requirements.',
+    'Light Helicopter: Avoids Restricted & Class B (and Class C/D when Avoid Controlled is ON). Can snap to open fields, turf, & public strips.',
   trike:
-    'Weight-Shift Trike: Auto-avoids Restricted & Class B; alerts for Class C/D radio & Mode C rules.',
-  lsa: 'Light Sport / Bush Plane: Auto-avoids Restricted & Class B; alerts for Class C/D 2-way radio & ADS-B.',
+    'Weight-Shift Trike: Avoids Restricted & Class B (and Class C/D by default); alerts for radio & Mode C rules.',
+  lsa: 'Light Sport / Bush Plane: Avoids Restricted & Class B (and Class C/D by default). Snaps only to runways >= 2,000 ft.',
 };
 
-export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
+export function HangarModal({
+  profile,
+  fuelCalibration,
+  onResetFuelCalibration,
+  onChange,
+  onClose,
+}: HangarModalProps) {
   const [draft, setDraft] = useState<AircraftProfile>(profile);
 
   const handleSave = () => {
@@ -52,14 +64,19 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
 
         <div className="space-y-1.5">
           <div className="font-display text-[11px] font-bold uppercase tracking-wider opacity-75">
-            SELECT AIRCRAFT CLASS (CONTROLS AIRSPACE PERMISSIONS &amp; ALERTS)
+            SELECT AIRCRAFT CLASS (CONTROLS AIRSPACE RULES &amp; LANDING SNAP FIT)
           </div>
           <div className="flex flex-wrap gap-1.5">
             {STARTER_AIRCRAFT.map((preset) => (
               <button
                 key={preset.id}
                 type="button"
-                onClick={() => setDraft(preset)}
+                onClick={() =>
+                  setDraft((prev) => ({
+                    ...preset,
+                    headingConeVisibility: prev.headingConeVisibility,
+                  }))
+                }
                 className={`px-2.5 py-1 rounded-lg border-2 border-[var(--border-bezel)] font-display text-xs font-bold uppercase cursor-pointer ${
                   draft.category === preset.category
                     ? 'bg-[var(--tower-teal)] text-white'
@@ -97,7 +114,7 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
                   <div
                     className="w-12 h-12 flex items-center justify-center"
                     dangerouslySetInnerHTML={{
-                      __html: getAircraftSvg(opt.id, draft.liveryColor, 44, false),
+                      __html: getAircraftSvg(opt.id, draft.liveryColor, 44, false, 0),
                     }}
                   />
                   <div className="font-display text-[11px] font-bold uppercase leading-tight">
@@ -128,6 +145,50 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
                 style={{ backgroundColor: c.hex }}
               />
             ))}
+          </div>
+        </div>
+
+        {/* Forward Heading Cone Visibility Slider + Live Preview */}
+        <div className="bg-[var(--bg-chassis)] p-3 rounded-xl border-2 border-[var(--border-bezel)] flex flex-col sm:flex-row items-center gap-3">
+          <div className="w-24 h-24 rounded-xl bg-[#111418] border border-[var(--border-bezel)] flex items-end justify-center pb-2 shrink-0 overflow-hidden">
+            <div
+              dangerouslySetInnerHTML={{
+                __html: getAircraftSvg(
+                  draft.iconType,
+                  draft.liveryColor,
+                  42,
+                  true,
+                  draft.headingConeVisibility
+                ),
+              }}
+            />
+          </div>
+          <div className="flex-1 w-full space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-display text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                <Eye className="w-4 h-4 text-[var(--tower-teal)]" />
+                FORWARD VISIBILITY CONE
+              </span>
+              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#111418] text-[var(--runway-yellow)]">
+                {draft.headingConeVisibility === 0 ? 'OFF' : `${draft.headingConeVisibility}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={draft.headingConeVisibility}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, headingConeVisibility: Number(e.target.value) }))
+              }
+              className="w-full accent-[var(--tower-teal)] cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] font-mono opacity-75">
+              <span>0% (Hidden)</span>
+              <span>50% (Balanced)</span>
+              <span>100% (Max Bright &amp; Long)</span>
+            </div>
           </div>
         </div>
 
@@ -243,6 +304,35 @@ export function HangarModal({ profile, onChange, onClose }: HangarModalProps) {
               className="mt-0.5 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
+        </div>
+
+        {/* Multi-Flight Fuel Learning Status */}
+        <div className="bg-[var(--bg-chassis)] p-2.5 rounded-xl border border-[var(--border-bezel)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-start gap-2">
+            <Fuel className="w-4 h-4 text-[var(--radar-green)] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-display font-bold uppercase text-[11px]">
+                MULTI-FLIGHT FUEL CALIBRATION ({draft.id === profile.id ? fuelCalibration.flightsLogged : 0} FLIGHTS LOGGED)
+              </div>
+              <div className="text-[11px] opacity-80">
+                Active burn multiplier:{' '}
+                <strong className="font-mono">
+                  {draft.id === profile.id ? `${fuelCalibration.factor.toFixed(2)}x` : '1.00x'}
+                </strong>{' '}
+                — automatically learns from actual remaining fuel logged when you end flights.
+              </div>
+            </div>
+          </div>
+          {draft.id === profile.id && fuelCalibration.flightsLogged > 0 && (
+            <button
+              type="button"
+              onClick={() => onResetFuelCalibration(profile.id)}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-panel)] font-display text-[10px] font-bold uppercase cursor-pointer hover:bg-[var(--runway-yellow)]/25"
+            >
+              <RotateCcw className="w-3 h-3" />
+              RESET CALIBRATION
+            </button>
+          )}
         </div>
 
         <label className="flex items-center gap-2.5 bg-[var(--bg-chassis)] p-2.5 rounded-xl border border-[var(--border-bezel)] text-xs cursor-pointer">

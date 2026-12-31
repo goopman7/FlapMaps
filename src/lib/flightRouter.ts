@@ -8,13 +8,16 @@ export interface PitStop {
   fuelType: string;
   ctafFreq: string;
   elevationFt: number;
-  surface: 'Paved' | 'Turf / Grass' | 'Open Field';
+  runwayLengthFt: number;
+  surface: 'Paved' | 'Turf / Grass' | 'Open Field' | 'Helipad / Turf';
+  suitableFor: AircraftProfile['category'][];
   isFreeLanding: boolean;
   landingFeeNote: string;
   ultralightFriendly: boolean;
   safetyScore: number;
   notes: string;
   legMiles?: number;
+  isManualPitStop?: boolean;
   clearanceWarning?: string;
 }
 
@@ -45,6 +48,7 @@ export interface AirspacePermission {
   shortVerdict: string;
   detailMessage: string;
   spokenVerdict: string;
+  emergencyDirections: string;
 }
 
 export interface ProximityAlert {
@@ -71,6 +75,15 @@ export interface SafeRouteResult {
   avoidedHazards: string[];
 }
 
+export interface PolylineSample {
+  position: [number, number];
+  headingDeg: number;
+  segmentIndex: number;
+  remainingWaypoints: [number, number][];
+  remainingMiles: number;
+  finished: boolean;
+}
+
 export const STARTER_PIT_STOPS: PitStop[] = [
   {
     code: 'KAJR',
@@ -80,7 +93,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Mogas nearby',
     ctafFreq: '122.8 MHz',
     elevationFt: 1448,
+    runwayLengthFt: 5500,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public ramp & tie-down',
     ultralightFriendly: true,
@@ -95,7 +110,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Ethanol-free Mogas 0.3 mi',
     ctafFreq: '122.8 MHz',
     elevationFt: 996,
+    runwayLengthFt: 5008,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public landing',
     ultralightFriendly: true,
@@ -110,7 +127,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL Self-Serve',
     ctafFreq: '122.8 MHz',
     elevationFt: 1911,
+    runwayLengthFt: 5006,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public landing',
     ultralightFriendly: true,
@@ -125,12 +144,31 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: 'No fuel (Mogas 1 mi)',
     ctafFreq: '122.9 MHz',
     elevationFt: 1320,
+    runwayLengthFt: 3000,
     surface: 'Turf / Grass',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE grass strip / ultralight LZ',
     ultralightFriendly: true,
     safetyScore: 9,
-    notes: 'Quiet uncontrolled grass strip ideal for ultralights & paramotors.',
+    notes: 'Quiet uncontrolled grass strip ideal for ultralights, trikes, & paramotors.',
+  },
+  {
+    code: 'PPG1',
+    name: 'Soque Valley Open Meadow LZ',
+    lat: 34.6425,
+    lon: -83.595,
+    fuelType: 'No fuel (Mogas 1.2 mi)',
+    ctafFreq: '122.9 MHz',
+    elevationFt: 1490,
+    runwayLengthFt: 850,
+    surface: 'Open Field',
+    suitableFor: ['paramotor', 'helicopter', 'part103'],
+    isFreeLanding: true,
+    landingFeeNote: 'FREE open meadow LZ (PPG / Heli / UL)',
+    ultralightFriendly: true,
+    safetyScore: 9,
+    notes: 'Flat clear river-valley meadow suited for paramotors, ultralights, & light helicopters — too short for fixed-wing LSA.',
   },
   {
     code: 'KCEU',
@@ -140,7 +178,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Self-Serve',
     ctafFreq: '122.7 MHz',
     elevationFt: 891,
+    runwayLengthFt: 5000,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public ramp',
     ultralightFriendly: true,
@@ -155,7 +195,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL Self-Serve',
     ctafFreq: '122.7 MHz',
     elevationFt: 951,
+    runwayLengthFt: 5002,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public landing',
     ultralightFriendly: true,
@@ -170,7 +212,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Jet-A',
     ctafFreq: '123.075 MHz',
     elevationFt: 1276,
+    runwayLengthFt: 5500,
     surface: 'Paved',
+    suitableFor: ['helicopter', 'trike', 'lsa'],
     isFreeLanding: false,
     landingFeeNote: 'FBO ramp fee may apply',
     ultralightFriendly: false,
@@ -185,7 +229,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL Self-Serve',
     ctafFreq: '122.8 MHz',
     elevationFt: 2857,
+    runwayLengthFt: 3212,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public mountain ramp',
     ultralightFriendly: true,
@@ -200,7 +246,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL',
     ctafFreq: '122.7 MHz',
     elevationFt: 1270,
+    runwayLengthFt: 5500,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public landing',
     ultralightFriendly: true,
@@ -215,7 +263,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Self-Serve',
     ctafFreq: '122.725 MHz',
     elevationFt: 965,
+    runwayLengthFt: 7003,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public transient ramp',
     ultralightFriendly: true,
@@ -230,7 +280,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL',
     ctafFreq: '123.0 MHz',
     elevationFt: 1201,
+    runwayLengthFt: 6002,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE GA tie-down',
     ultralightFriendly: true,
@@ -245,7 +297,9 @@ export const STARTER_PIT_STOPS: PitStop[] = [
     fuelType: '100LL / Mogas',
     ctafFreq: '122.8 MHz',
     elevationFt: 560,
+    runwayLengthFt: 2900,
     surface: 'Paved',
+    suitableFor: ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'],
     isFreeLanding: true,
     landingFeeNote: 'FREE public light-sport field',
     ultralightFriendly: true,
@@ -264,7 +318,8 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     kind: 'class_b',
     floorFt: 'SFC / 2,500',
     ceilingFt: '12,500 MSL',
-    description: 'Class B Mode C veil — explicit ATC clearance required; Part 103 prohibited without prior auth.',
+    description:
+      'Class B Mode C veil — explicit ATC clearance required; Part 103 prohibited without prior auth.',
   },
   {
     id: 'gvl-congested',
@@ -308,7 +363,8 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     kind: 'class_d',
     floorFt: 'SFC',
     ceilingFt: '3,300 MSL',
-    description: 'Towered Class D airspace — two-way radio required; Part 103 needs prior ATC authorization.',
+    description:
+      'Towered Class D airspace — two-way radio required; Part 103 needs prior ATC authorization.',
   },
   {
     id: 'gsp-class-c',
@@ -319,7 +375,8 @@ export const STARTER_HAZARD_ZONES: HazardZone[] = [
     kind: 'class_c',
     floorFt: 'SFC / 2,200',
     ceilingFt: '5,000 MSL',
-    description: 'Class C controlled airspace — two-way radio & Mode C required; Part 103 prohibited without prior auth.',
+    description:
+      'Class C controlled airspace — two-way radio & Mode C required; Part 103 prohibited without prior auth.',
   },
   {
     id: 'clt-class-b',
@@ -366,6 +423,10 @@ export function interpolatePoint(
   return [lat1 + (lat2 - lat1) * t, lon1 + (lon2 - lon1) * t];
 }
 
+function norm360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
 function destinationPoint(
   lat: number,
   lon: number,
@@ -381,6 +442,9 @@ function destinationPoint(
   ];
 }
 
+/**
+ * Local-miles planar distance from point P to segment A-B (longitude-cosine corrected).
+ */
 function pointToSegmentMiles(
   pLat: number,
   pLon: number,
@@ -389,20 +453,35 @@ function pointToSegmentMiles(
   bLat: number,
   bLon: number
 ): number {
-  const dx = bLon - aLon;
-  const dy = bLat - aLat;
+  const cosLat = Math.cos((pLat * Math.PI) / 180);
+  const ax = (aLon - pLon) * 69.0 * cosLat;
+  const ay = (aLat - pLat) * 69.0;
+  const bx = (bLon - pLon) * 69.0 * cosLat;
+  const by = (bLat - pLat) * 69.0;
+  const dx = bx - ax;
+  const dy = by - ay;
   const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return haversineMiles(pLat, pLon, aLat, aLon);
-  let t = ((pLon - aLon) * dx + (pLat - aLat) * dy) / lenSq;
-  t = Math.max(0, Math.min(1, t));
-  const projLat = aLat + t * dy;
-  const projLon = aLon + t * dx;
-  return haversineMiles(pLat, pLon, projLat, projLon);
+  if (lenSq < 1e-9) return haversineMiles(pLat, pLon, aLat, aLon);
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+
+export function isLandingSpotSuitableForCraft(stop: PitStop, aircraft: AircraftProfile): boolean {
+  if (!stop.suitableFor.includes(aircraft.category)) return false;
+  if (aircraft.category === 'lsa' && stop.runwayLengthFt < 2000) return false;
+  if (
+    (aircraft.category === 'part103' || aircraft.category === 'paramotor') &&
+    !stop.ultralightFriendly
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function evaluateAirspacePermission(
   zone: HazardZone,
-  aircraft: AircraftProfile
+  aircraft: AircraftProfile,
+  avoidControlledAirspace = true
 ): AirspacePermission {
   const isPart103 = aircraft.category === 'part103' || aircraft.category === 'paramotor';
   const shortName = aircraft.name.split('(')[0].trim();
@@ -415,6 +494,8 @@ export function evaluateAirspacePermission(
       shortVerdict: 'NOT ALLOWED (RESTRICTED)',
       detailMessage: `${shortName}: Prohibited without controlling agency clearance. Auto-routed around.`,
       spokenVerdict: `Not allowed in your ${shortName}. Stay clear.`,
+      emergencyDirections:
+        'Turn 90 degrees away from the red boundary immediately and hold heading until clear of the zone. Do not enter without controlling agency clearance.',
     };
   }
 
@@ -427,6 +508,8 @@ export function evaluateAirspacePermission(
         shortVerdict: 'NOT ALLOWED (PART 103.15)',
         detailMessage: `${shortName}: FAA Part 103 forbids flight over congested areas. Auto-routed around.`,
         spokenVerdict: `Not allowed over congested areas in your ${shortName}.`,
+        emergencyDirections:
+          'Turn away toward open rural terrain immediately. Always keep an unobstructed emergency landing field within your green glide ring.',
       };
     }
     return {
@@ -436,6 +519,8 @@ export function evaluateAirspacePermission(
       shortVerdict: 'ALLOWED (MIN 1,000 FT AGL)',
       detailMessage: `${shortName}: Allowed above 1,000 ft over highest obstacle (14 CFR 91.119).`,
       spokenVerdict: `Allowed in your ${shortName} above 1,000 feet AGL.`,
+      emergencyDirections:
+        'Maintain at least 1,000 ft above the highest obstacle within 2,000 ft horizontally, and keep open emergency landing corridors in sight.',
     };
   }
 
@@ -448,6 +533,8 @@ export function evaluateAirspacePermission(
         shortVerdict: 'NOT ALLOWED (NO PART 103)',
         detailMessage: `${shortName}: Forbidden in Class B without prior ATC authorization. Auto-routed around.`,
         spokenVerdict: `Not allowed in your ${shortName} without prior ATC authorization.`,
+        emergencyDirections:
+          'Turn immediately away from the blue Class B ring and remain outside the outer veil. Part 103 aircraft cannot enter without prior ATC authorization.',
       };
     }
     return {
@@ -457,6 +544,8 @@ export function evaluateAirspacePermission(
       shortVerdict: 'ATC CLEARANCE + MODE C REQ',
       detailMessage: `${shortName}: Allowed ONLY with explicit "Cleared into Class B" + Mode C/ADS-B Out.`,
       spokenVerdict: `Explicit ATC clearance and transponder required in your ${shortName}.`,
+      emergencyDirections:
+        'Stay outside or below the Class B shelf unless Approach explicitly says "Cleared into the Class Bravo airspace." Turn parallel to the ring while awaiting clearance.',
     };
   }
 
@@ -469,15 +558,21 @@ export function evaluateAirspacePermission(
         shortVerdict: 'NOT ALLOWED (PRIOR AUTH REQ)',
         detailMessage: `${shortName}: Class C forbidden without prior ATC authorization. Auto-routed around.`,
         spokenVerdict: `Not allowed in your ${shortName} without prior ATC authorization.`,
+        emergencyDirections:
+          'Turn away from the blue Class C boundary and fly around the outer ring. Prior written or phone ATC authorization is required for Part 103.',
       };
     }
     return {
       status: 'CLEARANCE_REQ',
       allowed: true,
-      mustAvoidInRouter: false,
-      shortVerdict: 'ALLOWED W/ 2-WAY RADIO + ADS-B',
-      detailMessage: `${shortName}: Allowed after establishing 2-way radio contact with Approach + Mode C.`,
-      spokenVerdict: `Allowed in your ${shortName} with two-way radio and transponder.`,
+      mustAvoidInRouter: avoidControlledAirspace,
+      shortVerdict: 'CONTROLLED CLASS C (RADIO + ADS-B)',
+      detailMessage: avoidControlledAirspace
+        ? `${shortName}: Auto-routed clear of Class C (toggle off in Settings if using Approach radio + Mode C).`
+        : `${shortName}: Allowed after establishing 2-way radio contact with Approach + Mode C/ADS-B.`,
+      spokenVerdict: `Class C controlled airspace ahead. Establish two-way radio with Approach or stay clear.`,
+      emergencyDirections:
+        'Before crossing the ring, contact Approach Control and wait to hear your tail number back (verify Mode C/ADS-B is ON), OR turn outside the blue ring to stay VFR uncontrolled.',
     };
   }
 
@@ -488,17 +583,23 @@ export function evaluateAirspacePermission(
         allowed: false,
         mustAvoidInRouter: true,
         shortVerdict: 'NOT ALLOWED (PRIOR AUTH REQ)',
-        detailMessage: `${shortName}: Towered Class D requires prior ATC authorization for Part 103.`,
+        detailMessage: `${shortName}: Towered Class D requires prior ATC authorization for Part 103. Auto-routed around.`,
         spokenVerdict: `Not allowed in your ${shortName} without prior tower authorization.`,
+        emergencyDirections:
+          'Turn away from the blue Class D circle and stay outside the 4–5 NM tower boundary (or above its ceiling if legal and clear of clouds).',
       };
     }
     return {
       status: 'CLEARANCE_REQ',
       allowed: true,
-      mustAvoidInRouter: false,
-      shortVerdict: 'ALLOWED W/ TOWER 2-WAY RADIO',
-      detailMessage: `${shortName}: Allowed once 2-way radio communication is established with Tower.`,
-      spokenVerdict: `Allowed in your ${shortName} after establishing two-way tower radio.`,
+      mustAvoidInRouter: avoidControlledAirspace,
+      shortVerdict: 'CONTROLLED CLASS D (TOWER RADIO)',
+      detailMessage: avoidControlledAirspace
+        ? `${shortName}: Auto-routed clear of Class D (toggle off in Settings if talking to Tower).`
+        : `${shortName}: Allowed once 2-way radio communication is established with Tower.`,
+      spokenVerdict: `Class D towered airspace ahead. Establish two-way tower radio or route around.`,
+      emergencyDirections:
+        'Call Tower 10 miles out and wait to hear your callsign back before entering, OR turn outside the blue ring to remain in uncontrolled Class G/E airspace.',
     };
   }
 
@@ -507,18 +608,21 @@ export function evaluateAirspacePermission(
     allowed: true,
     mustAvoidInRouter: isPart103,
     shortVerdict: isPart103 ? 'SEVERE ROTOR — AVOID LEE SIDE' : 'MOUNTAIN TURBULENCE CAUTION',
-    detailMessage: `${shortName}: Allowed, but expect strong windward updrafts & leeward sink. Cross at 45° (+1,000 ft).`,
+    detailMessage: `${shortName}: Expect strong windward updrafts & leeward sink. Cross at 45° (+1,000 ft).`,
     spokenVerdict: `Mountain wind caution for your ${shortName}. Cross ridges at 45 degrees with extra altitude.`,
+    emergencyDirections:
+      'Climb early to at least 1,000–1,500 ft above the ridge crest. Approach at a 45-degree angle so you can turn immediately toward lower valley terrain if you hit heavy sink.',
   };
 }
 
 export function isPointInsideForbiddenZone(
   lat: number,
   lon: number,
-  aircraft: AircraftProfile
+  aircraft: AircraftProfile,
+  avoidControlledAirspace = true
 ): boolean {
   for (const hz of STARTER_HAZARD_ZONES) {
-    const perm = evaluateAirspacePermission(hz, aircraft);
+    const perm = evaluateAirspacePermission(hz, aircraft, avoidControlledAirspace);
     if (!perm.mustAvoidInRouter) continue;
     if (haversineMiles(lat, lon, hz.lat, hz.lon) <= hz.radiusMiles + 0.5) {
       return true;
@@ -532,7 +636,8 @@ export function snapToSafestFreeLanding(
   tappedLon: number,
   aircraft: AircraftProfile,
   autoSnapEnabled: boolean,
-  maxSearchMiles = 38
+  avoidControlledAirspace = true,
+  maxSearchMiles = 42
 ): SafeLandingSnapResult {
   if (!autoSnapEnabled) {
     return {
@@ -545,19 +650,42 @@ export function snapToSafestFreeLanding(
     };
   }
 
-  const isUltralight = aircraft.category === 'part103' || aircraft.category === 'paramotor';
+  const compatibleStops = STARTER_PIT_STOPS.filter((stop) =>
+    isLandingSpotSuitableForCraft(stop, aircraft)
+  );
 
-  const scored = STARTER_PIT_STOPS.map((stop) => {
-    const dist = haversineMiles(tappedLat, tappedLon, stop.lat, stop.lon);
-    const inForbidden = isPointInsideForbiddenZone(stop.lat, stop.lon, aircraft);
-    let score = dist;
-    if (!stop.isFreeLanding) score += 16;
-    if (inForbidden) score += 28;
-    if (isUltralight && !stop.ultralightFriendly) score += 14;
-    score -= stop.safetyScore * 0.6;
-    return { stop, dist, score };
-  })
-    .filter((item) => item.dist <= maxSearchMiles)
+  const scored = compatibleStops
+    .map((stop) => {
+      const dist = haversineMiles(tappedLat, tappedLon, stop.lat, stop.lon);
+      const inForbidden = isPointInsideForbiddenZone(
+        stop.lat,
+        stop.lon,
+        aircraft,
+        avoidControlledAirspace
+      );
+      let score = dist;
+      if (!stop.isFreeLanding) score += 16;
+      if (inForbidden) score += 45;
+      // Craft-specific surface preferences
+      if (
+        aircraft.category === 'paramotor' &&
+        (stop.surface === 'Open Field' || stop.surface === 'Turf / Grass')
+      ) {
+        score -= 4.5;
+      }
+      if (
+        aircraft.category === 'part103' &&
+        (stop.surface === 'Turf / Grass' || stop.surface === 'Open Field')
+      ) {
+        score -= 2.5;
+      }
+      if (aircraft.category === 'lsa' && stop.surface === 'Paved') {
+        score -= 2.5;
+      }
+      score -= stop.safetyScore * 0.55;
+      return { stop, dist, score, inForbidden };
+    })
+    .filter((item) => item.dist <= maxSearchMiles && !item.inForbidden)
     .sort((a, b) => a.score - b.score);
 
   if (scored.length === 0) {
@@ -567,7 +695,7 @@ export function snapToSafestFreeLanding(
       lon: tappedLon,
       landingZone: null,
       snapDistanceMiles: 0,
-      reason: 'No public landing strip within 38 mi — kept exact coordinates.',
+      reason: `No compatible landing zone for ${aircraft.name.split('(')[0].trim()} within ${maxSearchMiles} mi — kept exact coordinates.`,
     };
   }
 
@@ -579,99 +707,181 @@ export function snapToSafestFreeLanding(
     landingZone: best.stop,
     snapDistanceMiles: Number(best.dist.toFixed(1)),
     reason: best.stop.isFreeLanding
-      ? `Snapped to ${best.stop.code} (${best.stop.name}) — FREE safe landing (${best.dist.toFixed(1)} mi from tap).`
-      : `Snapped to safest nearby field ${best.stop.code} (${best.stop.name}, ${best.dist.toFixed(1)} mi from tap).`,
+      ? `Snapped to ${best.stop.code} (${best.stop.name}) — FREE ${best.stop.surface} LZ (${best.dist.toFixed(1)} mi from tap).`
+      : `Snapped to safest compatible field ${best.stop.code} (${best.stop.name}, ${best.dist.toFixed(1)} mi from tap).`,
   };
 }
 
+/**
+ * Finds the closest safe landing zone that physically fits the selected aircraft and sits outside forbidden airspace.
+ */
+export function findNearestSafeLandingForCraft(
+  lat: number,
+  lon: number,
+  aircraft: AircraftProfile,
+  avoidControlledAirspace = true
+): { stop: PitStop; distanceMiles: number; headingDeg: number } {
+  const compatible = STARTER_PIT_STOPS.filter((s) => isLandingSpotSuitableForCraft(s, aircraft));
+  const pool = compatible.length > 0 ? compatible : STARTER_PIT_STOPS;
+
+  const ranked = pool
+    .map((stop) => {
+      const dist = haversineMiles(lat, lon, stop.lat, stop.lon);
+      const inForbidden = isPointInsideForbiddenZone(
+        stop.lat,
+        stop.lon,
+        aircraft,
+        avoidControlledAirspace
+      );
+      let score = dist + (stop.isFreeLanding ? 0 : 1.5);
+      if (inForbidden) score += 100;
+      return { stop, dist, score };
+    })
+    .sort((a, b) => a.score - b.score);
+
+  const best = ranked[0];
+  return {
+    stop: best.stop,
+    distanceMiles: Number(best.dist.toFixed(1)),
+    headingDeg: bearingDegrees(lat, lon, best.stop.lat, best.stop.lon),
+  };
+}
+
+function buildTangentArc(
+  a: [number, number],
+  b: [number, number],
+  hz: HazardZone,
+  clearanceMiles: number,
+  direction: 1 | -1
+): [number, number][] {
+  const dA = haversineMiles(hz.lat, hz.lon, a[0], a[1]);
+  const dB = haversineMiles(hz.lat, hz.lon, b[0], b[1]);
+  const angA = bearingDegrees(hz.lat, hz.lon, a[0], a[1]);
+  const angB = bearingDegrees(hz.lat, hz.lon, b[0], b[1]);
+  const alphaA =
+    dA > clearanceMiles
+      ? (Math.acos(Math.max(-1, Math.min(1, clearanceMiles / dA))) * 180) / Math.PI
+      : 0;
+  const alphaB =
+    dB > clearanceMiles
+      ? (Math.acos(Math.max(-1, Math.min(1, clearanceMiles / dB))) * 180) / Math.PI
+      : 0;
+
+  if (direction === 1) {
+    const startAng = norm360(angA + alphaA);
+    const endAng = norm360(angB - alphaB);
+    const sweep = norm360(endAng - startAng);
+    if (sweep > 280) {
+      const mid = norm360(angA + norm360(angB - angA) / 2);
+      return [destinationPoint(hz.lat, hz.lon, mid, clearanceMiles)];
+    }
+    const steps = Math.max(2, Math.ceil(sweep / 22));
+    return Array.from({ length: steps + 1 }, (_, i) =>
+      destinationPoint(hz.lat, hz.lon, norm360(startAng + (sweep * i) / steps), clearanceMiles)
+    );
+  }
+
+  const startAng = norm360(angA - alphaA);
+  const endAng = norm360(angB + alphaB);
+  const sweep = norm360(startAng - endAng);
+  if (sweep > 280) {
+    const mid = norm360(angA - norm360(angA - angB) / 2);
+    return [destinationPoint(hz.lat, hz.lon, mid, clearanceMiles)];
+  }
+  const steps = Math.max(2, Math.ceil(sweep / 22));
+  return Array.from({ length: steps + 1 }, (_, i) =>
+    destinationPoint(hz.lat, hz.lon, norm360(startAng - (sweep * i) / steps), clearanceMiles)
+  );
+}
+
+/**
+ * Multi-pass tangent-arc hazard router: curves smoothly around every disallowed circle
+ * without cutting chords back through controlled/restricted airspace.
+ */
 function routeSegmentAroundHazards(
   start: [number, number],
   end: [number, number],
   hazards: HazardZone[],
-  avoidedNames: Set<string>,
-  depth = 0
+  avoidedNames: Set<string>
 ): [number, number][] {
-  if (depth >= 4) return [start, end];
+  let pts: [number, number][] = [start, end];
 
-  let hitZone: HazardZone | null = null;
-  let closestToStart = Infinity;
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    const nextPts: [number, number][] = [pts[0]];
 
-  for (const hz of hazards) {
-    const bufferRadius = hz.radiusMiles + 1.2;
-    const distSeg = pointToSegmentMiles(hz.lat, hz.lon, start[0], start[1], end[0], end[1]);
-    const distA = haversineMiles(hz.lat, hz.lon, start[0], start[1]);
-    const distB = haversineMiles(hz.lat, hz.lon, end[0], end[1]);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      let hit: HazardZone | null = null;
+      let closestDist = Infinity;
 
-    if (distSeg < bufferRadius && distA > hz.radiusMiles * 0.85 && distB > hz.radiusMiles * 0.85) {
-      if (distA < closestToStart) {
-        closestToStart = distA;
-        hitZone = hz;
+      for (const hz of hazards) {
+        const dSeg = pointToSegmentMiles(hz.lat, hz.lon, a[0], a[1], b[0], b[1]);
+        const dA = haversineMiles(hz.lat, hz.lon, a[0], a[1]);
+        const dB = haversineMiles(hz.lat, hz.lon, b[0], b[1]);
+        if (dSeg < hz.radiusMiles + 0.8 && dA > hz.radiusMiles * 0.9 && dB > hz.radiusMiles * 0.9) {
+          if (dA < closestDist) {
+            closestDist = dA;
+            hit = hz;
+          }
+        }
+      }
+
+      if (!hit) {
+        nextPts.push(b);
+        continue;
+      }
+
+      avoidedNames.add(hit.name);
+      const clearance = hit.radiusMiles + 1.6;
+      const cw = buildTangentArc(a, b, hit, clearance, 1);
+      const ccw = buildTangentArc(a, b, hit, clearance, -1);
+
+      const scoreArc = (arc: [number, number][]) => {
+        const chain: [number, number][] = [a, ...arc, b];
+        let penalty = 0;
+        let dist = 0;
+        for (let k = 0; k < chain.length - 1; k++) {
+          dist += haversineMiles(chain[k][0], chain[k][1], chain[k + 1][0], chain[k + 1][1]);
+          for (const other of hazards) {
+            if (other.id === hit!.id) continue;
+            if (
+              pointToSegmentMiles(
+                other.lat,
+                other.lon,
+                chain[k][0],
+                chain[k][1],
+                chain[k + 1][0],
+                chain[k + 1][1]
+              ) <
+              other.radiusMiles + 0.6
+            ) {
+              penalty += 500;
+            }
+          }
+        }
+        return penalty + dist;
+      };
+
+      const chosen = scoreArc(cw) <= scoreArc(ccw) ? cw : ccw;
+      nextPts.push(...chosen, b);
+      changed = true;
+    }
+
+    const cleaned: [number, number][] = [nextPts[0]];
+    for (let i = 1; i < nextPts.length; i++) {
+      const prev = cleaned[cleaned.length - 1];
+      if (haversineMiles(prev[0], prev[1], nextPts[i][0], nextPts[i][1]) > 0.35) {
+        cleaned.push(nextPts[i]);
       }
     }
+    cleaned[cleaned.length - 1] = end;
+    pts = cleaned;
+    if (!changed) break;
   }
 
-  if (!hitZone) return [start, end];
-
-  avoidedNames.add(hitZone.name);
-
-  const courseBearing = bearingDegrees(start[0], start[1], end[0], end[1]);
-  const clearanceMiles = hitZone.radiusMiles + 2.2;
-
-  const buildArc = (sideSign: 1 | -1): [number, number][] => {
-    const p1 = destinationPoint(
-      hitZone!.lat,
-      hitZone!.lon,
-      (courseBearing + sideSign * 120 + 360) % 360,
-      clearanceMiles
-    );
-    const p2 = destinationPoint(
-      hitZone!.lat,
-      hitZone!.lon,
-      (courseBearing + sideSign * 90 + 360) % 360,
-      clearanceMiles
-    );
-    const p3 = destinationPoint(
-      hitZone!.lat,
-      hitZone!.lon,
-      (courseBearing + sideSign * 60 + 360) % 360,
-      clearanceMiles
-    );
-    return [p1, p2, p3];
-  };
-
-  const pathLength = (pts: [number, number][]) => {
-    let total = 0;
-    for (let i = 0; i < pts.length - 1; i++) {
-      total += haversineMiles(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
-    }
-    return total;
-  };
-
-  const leftArc = buildArc(-1);
-  const rightArc = buildArc(1);
-
-  const leftFull: [number, number][] = [start, ...leftArc, end];
-  const rightFull: [number, number][] = [start, ...rightArc, end];
-
-  const chosenMid = pathLength(leftFull) <= pathLength(rightFull) ? leftArc : rightArc;
-
-  const remainingHazards = hazards.filter((h) => h.id !== hitZone!.id);
-  const entryLeg = routeSegmentAroundHazards(
-    start,
-    chosenMid[0],
-    remainingHazards,
-    avoidedNames,
-    depth + 1
-  );
-  const exitLeg = routeSegmentAroundHazards(
-    chosenMid[2],
-    end,
-    remainingHazards,
-    avoidedNames,
-    depth + 1
-  );
-
-  return [...entryLeg, chosenMid[1], ...exitLeg];
+  return pts;
 }
 
 export function computeSafeVfrRoute(
@@ -679,35 +889,56 @@ export function computeSafeVfrRoute(
   dest: [number, number],
   aircraft: AircraftProfile,
   safeRangeMiles: number,
-  avoidCongested: boolean
+  avoidCongested: boolean,
+  avoidControlledAirspace = true,
+  manualPitStops: PitStop[] = []
 ): SafeRouteResult {
   const activeForbidden = STARTER_HAZARD_ZONES.filter((hz) => {
     if (!avoidCongested && hz.kind === 'congested') return false;
-    return evaluateAirspacePermission(hz, aircraft).mustAvoidInRouter;
+    return evaluateAirspacePermission(hz, aircraft, avoidControlledAirspace).mustAvoidInRouter;
   });
 
   const avoidedSet = new Set<string>();
-
-  const directMiles = haversineMiles(start[0], start[1], dest[0], dest[1]);
-  const selectedPitStops: PitStop[] = [];
   const maxLeg = Math.max(20, safeRangeMiles * 0.85);
+  const selectedPitStops: PitStop[] = [];
+  const usedCodes = new Set<string>();
 
-  if (directMiles > maxLeg) {
-    let cursor = start;
-    const usedCodes = new Set<string>();
+  // Order any pilot-added manual pitstops cleanly along start -> dest
+  const orderedManual = [...manualPitStops]
+    .filter((s) => haversineMiles(s.lat, s.lon, dest[0], dest[1]) > 0.5)
+    .sort(
+      (a, b) =>
+        haversineMiles(start[0], start[1], a.lat, a.lon) -
+        haversineMiles(start[0], start[1], b.lat, b.lon)
+    );
 
-    for (let guard = 0; guard < 6; guard++) {
-      const remaining = haversineMiles(cursor[0], cursor[1], dest[0], dest[1]);
+  // Build legs between anchor points (start -> manual pitstops -> dest), slicing any leg exceeding safe range
+  const anchorTargets: { coords: [number, number]; manualStop?: PitStop }[] = [
+    ...orderedManual.map((s) => ({ coords: [s.lat, s.lon] as [number, number], manualStop: s })),
+    { coords: dest },
+  ];
+
+  let cursor: [number, number] = start;
+  for (const anchor of anchorTargets) {
+    const legTarget = anchor.coords;
+
+    for (let guard = 0; guard < 5; guard++) {
+      const remaining = haversineMiles(cursor[0], cursor[1], legTarget[0], legTarget[1]);
       if (remaining <= maxLeg) break;
 
-      const candidates = STARTER_PIT_STOPS.filter((s) => !usedCodes.has(s.code))
+      const candidates = STARTER_PIT_STOPS.filter(
+        (s) =>
+          !usedCodes.has(s.code) &&
+          isLandingSpotSuitableForCraft(s, aircraft) &&
+          !isPointInsideForbiddenZone(s.lat, s.lon, aircraft, avoidControlledAirspace)
+      )
         .map((s) => {
           const legDist = haversineMiles(cursor[0], cursor[1], s.lat, s.lon);
-          const toDest = haversineMiles(s.lat, s.lon, dest[0], dest[1]);
+          const toDest = haversineMiles(s.lat, s.lon, legTarget[0], legTarget[1]);
           const efficiencyScore = legDist + toDest + (s.isFreeLanding ? 0 : 12);
           return { stop: s, legDist, toDest, efficiencyScore };
         })
-        .filter((c) => c.legDist <= maxLeg && c.toDest < remaining - 8)
+        .filter((c) => c.legDist <= maxLeg && c.toDest < remaining - 6)
         .sort((a, b) => a.efficiencyScore - b.efficiencyScore);
 
       if (candidates.length === 0) break;
@@ -716,13 +947,24 @@ export function computeSafeVfrRoute(
       selectedPitStops.push({
         ...chosen.stop,
         legMiles: Math.round(chosen.legDist),
-        clearanceWarning:
-          (aircraft.category === 'part103' || aircraft.category === 'paramotor') &&
-          chosen.stop.code === 'KGVL'
-            ? 'Stay clear of Gainesville congested area south of field.'
-            : undefined,
+        isManualPitStop: false,
       });
       cursor = [chosen.stop.lat, chosen.stop.lon];
+    }
+
+    if (anchor.manualStop && !usedCodes.has(anchor.manualStop.code)) {
+      const legDist = haversineMiles(cursor[0], cursor[1], anchor.manualStop.lat, anchor.manualStop.lon);
+      usedCodes.add(anchor.manualStop.code);
+      selectedPitStops.push({
+        ...anchor.manualStop,
+        legMiles: Math.round(legDist),
+        isManualPitStop: true,
+        clearanceWarning:
+          !isLandingSpotSuitableForCraft(anchor.manualStop, aircraft)
+            ? `Caution: ${anchor.manualStop.code} may not be ideal for ${aircraft.name.split('(')[0].trim()}.`
+            : undefined,
+      });
+      cursor = [anchor.manualStop.lat, anchor.manualStop.lon];
     }
   }
 
@@ -738,8 +980,7 @@ export function computeSafeVfrRoute(
       spine[i],
       spine[i + 1],
       activeForbidden,
-      avoidedSet,
-      0
+      avoidedSet
     );
     if (i === 0) {
       finalWaypoints.push(...legPoints);
@@ -770,10 +1011,99 @@ export function computeSafeVfrRoute(
   };
 }
 
+/**
+ * Sample a polyline smoothly by exact arc-length distance traveled (prevents waypoint overshoot circles).
+ */
+export function samplePolylineAtDistance(
+  waypoints: [number, number][],
+  distanceMiles: number
+): PolylineSample {
+  if (waypoints.length === 0) {
+    return {
+      position: [34.4998, -83.5567],
+      headingDeg: 0,
+      segmentIndex: 0,
+      remainingWaypoints: [],
+      remainingMiles: 0,
+      finished: true,
+    };
+  }
+  if (waypoints.length === 1) {
+    return {
+      position: waypoints[0],
+      headingDeg: 0,
+      segmentIndex: 0,
+      remainingWaypoints: [waypoints[0]],
+      remainingMiles: 0,
+      finished: true,
+    };
+  }
+
+  const segLengths: number[] = [];
+  let totalLen = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const d = haversineMiles(
+      waypoints[i][0],
+      waypoints[i][1],
+      waypoints[i + 1][0],
+      waypoints[i + 1][1]
+    );
+    segLengths.push(d);
+    totalLen += d;
+  }
+
+  const clampedDist = Math.max(0, Math.min(totalLen, distanceMiles));
+  if (clampedDist >= totalLen - 0.0005 || totalLen <= 0.0005) {
+    const lastIdx = waypoints.length - 1;
+    const prev = waypoints[lastIdx - 1];
+    const end = waypoints[lastIdx];
+    return {
+      position: end,
+      headingDeg: bearingDegrees(prev[0], prev[1], end[0], end[1]),
+      segmentIndex: lastIdx - 1,
+      remainingWaypoints: [end],
+      remainingMiles: 0,
+      finished: true,
+    };
+  }
+
+  let acc = 0;
+  for (let i = 0; i < segLengths.length; i++) {
+    const segLen = segLengths[i];
+    if (acc + segLen >= clampedDist || i === segLengths.length - 1) {
+      const localFrac = segLen > 1e-6 ? (clampedDist - acc) / segLen : 0;
+      const a = waypoints[i];
+      const b = waypoints[i + 1];
+      const pos = interpolatePoint(a[0], a[1], b[0], b[1], localFrac);
+      const hdg = bearingDegrees(a[0], a[1], b[0], b[1]);
+      return {
+        position: pos,
+        headingDeg: hdg,
+        segmentIndex: i,
+        remainingWaypoints: [pos, ...waypoints.slice(i + 1)],
+        remainingMiles: Math.max(0, totalLen - clampedDist),
+        finished: false,
+      };
+    }
+    acc += segLen;
+  }
+
+  const end = waypoints[waypoints.length - 1];
+  return {
+    position: end,
+    headingDeg: 0,
+    segmentIndex: waypoints.length - 2,
+    remainingWaypoints: [end],
+    remainingMiles: 0,
+    finished: true,
+  };
+}
+
 export function detectAirspaceProximity(
   lat: number,
   lon: number,
   aircraft: AircraftProfile,
+  avoidControlledAirspace = true,
   alertBufferMiles = 4.0
 ): ProximityAlert | null {
   let closest: ProximityAlert | null = null;
@@ -782,7 +1112,7 @@ export function detectAirspaceProximity(
     const distCenter = haversineMiles(lat, lon, zone.lat, zone.lon);
     const distEdge = Number((distCenter - zone.radiusMiles).toFixed(1));
     if (distEdge <= alertBufferMiles) {
-      const permission = evaluateAirspacePermission(zone, aircraft);
+      const permission = evaluateAirspacePermission(zone, aircraft, avoidControlledAirspace);
       const alert: ProximityAlert = {
         zone,
         distanceToEdgeMiles: Math.max(0, distEdge),

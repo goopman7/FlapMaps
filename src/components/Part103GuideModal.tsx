@@ -57,20 +57,29 @@ export function Part103GuideModal({ onClose }: Part103GuideModalProps) {
         <div className="bg-[var(--bg-chassis)] border-2 border-[var(--border-bezel)] rounded-xl p-3 space-y-1.5 text-xs">
           <div className="font-display font-bold uppercase flex items-center gap-1.5 text-[var(--radar-green)]">
             <CheckCircle2 className="w-4 h-4" />
-            HOW FLAPMAPS HELPS YOU FLY LIKE WAZE
+            HOW FLAPMAPS KEEPS YOUR FLIGHT SIMPLE &amp; SAFE
           </div>
           <p className="opacity-90">
-            <strong>1. Tap any destination on the map:</strong> Your pin automatically snaps to the
-            safest, preferably <strong>FREE</strong> landing strip and curves your yellow route
-            around forbidden bubbles.
+            <strong>1. Craft-Matched Safe Landing Snap:</strong> Tap any destination and your pin
+            automatically snaps to the closest safe, preferably <strong>FREE</strong> landing spot
+            suited to your selected aircraft, curving cleanly around restricted and controlled
+            airspace.
           </p>
           <p className="opacity-90">
-            <strong>2. Watch the green Engine-Out Glide Ring:</strong> Shows how far you can glide
-            right now from your current altitude if your engine stops.
+            <strong>2. Watch the green Engine-Out Glide Ring:</strong> Moves in lockstep with your
+            craft to show exactly how far you can glide from your current altitude if your engine
+            stops.
           </p>
           <p className="opacity-90">
-            <strong>3. Drop Waze Pilot Reports:</strong> Tap <strong>REPORT</strong> on the map to
-            warn nearby flyers about bumpy rotor wind, fog, or cheap Mogas fuel.
+            <strong>3. Drop Live Pilot Reports &amp; Pitstops:</strong> Tap <strong>REPORT</strong>{' '}
+            on the map to share Pilot Pins for rotor wind, fog, or Mogas fuel, and tap any airport
+            badge to add an optional fuel pitstop.
+          </p>
+          <p className="opacity-90">
+            <strong>4. Emergency Directions &amp; 20% Low-Fuel Auto-Divert:</strong> Airspace,
+            mountain wind, and low-fuel pop-ups include quick handling guidance, and hitting 20%
+            fuel automatically directs you to the closest safe landing spot (both toggleable
+            anytime in Settings).
           </p>
         </div>
 

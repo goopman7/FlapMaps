@@ -27,9 +27,10 @@ export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
             NOTAMs, and weather via an official briefing before every flight.
           </p>
           <p>
-            <strong>Community Pins &amp; Unverified Data:</strong> Waze-style pilot hazard pins are
-            crowdsourced and unverified. Always keep your eyes outside the cockpit scanning for
-            traffic, terrain, wires, and congested areas.
+            <strong>Pilot Pins &amp; Unverified Data:</strong> Community Pilot Pins are crowdsourced
+            and unverified. Emergency divert alerts in a web browser do not transmit over aviation
+            VHF radio (121.5 MHz). Always keep your eyes outside the cockpit scanning for traffic,
+            terrain, wires, and congested areas.
           </p>
         </div>
 

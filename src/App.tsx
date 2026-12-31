@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Fuel,
   MapPin,
   Navigation,
   Play,
+  PlusCircle,
   Radio,
   RotateCcw,
   Search,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import {
   DashCluster,
@@ -16,25 +19,32 @@ import {
   type TelemetryState,
   type WindowMode,
 } from './components/DashCluster';
+import { EmergencyDivertModal } from './components/EmergencyDivertModal';
 import {
   FlightMap,
   type CommunityPin,
   type MapToastAlert,
   type PilotReportType,
 } from './components/FlightMap';
+import { FuelCalibrationModal } from './components/FuelCalibrationModal';
 import { HangarModal } from './components/HangarModal';
 import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
 import { Part103GuideModal } from './components/Part103GuideModal';
 import { PreflightModal } from './components/PreflightModal';
 import {
   type AircraftProfile,
+  type FuelCalibrationStore,
   STARTER_AIRCRAFT,
   type WeatherConditions,
   assessMountainWindHazard,
   calculateFuelAndRange,
   calculateGlideRadiusMiles,
+  getAircraftFuelCalibration,
   getDaylightStatus,
   getWindComponents,
+  loadFuelCalibrationStore,
+  recordFlightFuelCalibration,
+  resetAircraftFuelCalibration,
 } from './lib/flightPhysics';
 import {
   STARTER_PIT_STOPS,
@@ -42,8 +52,10 @@ import {
   bearingDegrees,
   computeSafeVfrRoute,
   detectAirspaceProximity,
+  findNearestSafeLandingForCraft,
   haversineMiles,
-  interpolatePoint,
+  isLandingSpotSuitableForCraft,
+  samplePolylineAtDistance,
   snapToSafestFreeLanding,
 } from './lib/flightRouter';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
@@ -53,7 +65,7 @@ const DEFAULT_START: [number, number] = [34.4998, -83.5567]; // KAJR Habersham C
 const DEFAULT_DEST_STOP = STARTER_PIT_STOPS.find((s) => s.code === 'KDZJ') ?? STARTER_PIT_STOPS[2];
 const DEFAULT_DEST: [number, number] = [DEFAULT_DEST_STOP.lat, DEFAULT_DEST_STOP.lon];
 
-const WAZE_REPORT_META: Record<PilotReportType, { title: string; notes: string }> = {
+const PILOT_REPORT_META: Record<PilotReportType, { title: string; notes: string }> = {
   rotor_turbulence: {
     title: 'Pilot Report: Bumpy / Rotor Wind',
     notes: 'Moderate turbulence or sink reported here via FlapMaps.',
@@ -90,6 +102,15 @@ export default function App() {
   const [autoSnapLanding, setAutoSnapLanding] = useState<boolean>(
     () => localStorage.getItem('flapmaps_autosnap') !== '0'
   );
+  const [autoDivertLowFuel, setAutoDivertLowFuel] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_auto_divert_low_fuel') !== '0'
+  );
+  const [avoidControlledAirspace, setAvoidControlledAirspace] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_avoid_controlled') !== '0'
+  );
+  const [emergencyDirectionsEnabled, setEmergencyDirectionsEnabled] = useState<boolean>(
+    () => localStorage.getItem('flapmaps_emergency_dirs') !== '0'
+  );
   const [audioAlertsEnabled, setAudioAlertsEnabled] = useState<boolean>(
     () => localStorage.getItem('flapmaps_audio') !== '0'
   );
@@ -101,20 +122,37 @@ export default function App() {
   );
 
   const [aircraft, setAircraft] = useState<AircraftProfile>(STARTER_AIRCRAFT[0]);
+  const [fuelCalStore, setFuelCalStore] = useState<FuelCalibrationStore>(() =>
+    loadFuelCalibrationStore()
+  );
   const [fuelRemainingGal, setFuelRemainingGal] = useState(
     STARTER_AIRCRAFT[0].mainTankGal + STARTER_AIRCRAFT[0].auxTankGal
   );
   const [position, setPosition] = useState<[number, number]>(DEFAULT_START);
   const [destination, setDestination] = useState<[number, number]>(DEFAULT_DEST);
   const [snappedLandingZone, setSnappedLandingZone] = useState<PitStop | null>(DEFAULT_DEST_STOP);
+  const [manualPitStops, setManualPitStops] = useState<PitStop[]>([]);
   const [divertTarget, setDivertTarget] = useState<[number, number] | null>(null);
+  const [divertTargetStop, setDivertTargetStop] = useState<PitStop | null>(null);
+  const [divertReason, setDivertReason] = useState<'manual' | 'low_fuel' | null>(null);
   const [airportQuery, setAirportQuery] = useState('');
+  const [pitStopSelectCode, setPitStopSelectCode] = useState('');
+
+  // Locked flight route & smooth rAF simulator state (prevents route re-clipping & spinning circles)
+  const [lockedRouteWaypoints, setLockedRouteWaypoints] = useState<[number, number][] | null>(null);
+  const [activeRemainingWaypoints, setActiveRemainingWaypoints] = useState<[number, number][] | null>(
+    null
+  );
+  const [activeRemainingMiles, setActiveRemainingMiles] = useState<number | null>(null);
 
   // 5-second auto-dismissing Map Alert Toast
   const [mapToast, setMapToast] = useState<MapToastAlert | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const lastAlertKeyRef = useRef<Record<string, number>>({});
   const lowFuelAlertedRef = useRef(false);
+  const criticalFuelAlertedRef = useRef(false);
+  const positionRef = useRef<[number, number]>(position);
+  positionRef.current = position;
 
   // Live telemetry & Simulator state
   const [isSimulating, setIsSimulating] = useState(false);
@@ -125,9 +163,23 @@ export default function App() {
   const [liveAltMslFt, setLiveAltMslFt] = useState<number>(2450);
   const [clockNow, setClockNow] = useState<Date>(() => new Date());
 
+  // Modals
   const [showHangar, setShowHangar] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [fuelCalPrompt, setFuelCalPrompt] = useState<{
+    wasSimFlight: boolean;
+    startFuelGal: number;
+    estimatedEndFuelGal: number;
+    distanceFlownMiles: number;
+  } | null>(null);
+
+  // Track flight session for post-flight multi-flight fuel calibration
+  const flightStartFuelRef = useRef<number>(fuelRemainingGal);
+  const flightDistanceFlownRef = useRef<number>(0);
+  const flightWasSimRef = useRef<boolean>(false);
+
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
   const [dataFreshness, setDataFreshness] = useState<'FRESH' | 'AGING' | 'STALE'>('FRESH');
 
@@ -164,7 +216,7 @@ export default function App() {
     (
       alert: Omit<MapToastAlert, 'id' | 'durationMs'>,
       spokenText?: string,
-      durationMs = 5000
+      durationMs = 5500
     ) => {
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
@@ -212,6 +264,18 @@ export default function App() {
   }, [autoSnapLanding]);
 
   useEffect(() => {
+    localStorage.setItem('flapmaps_auto_divert_low_fuel', autoDivertLowFuel ? '1' : '0');
+  }, [autoDivertLowFuel]);
+
+  useEffect(() => {
+    localStorage.setItem('flapmaps_avoid_controlled', avoidControlledAirspace ? '1' : '0');
+  }, [avoidControlledAirspace]);
+
+  useEffect(() => {
+    localStorage.setItem('flapmaps_emergency_dirs', emergencyDirectionsEnabled ? '1' : '0');
+  }, [emergencyDirectionsEnabled]);
+
+  useEffect(() => {
     localStorage.setItem('flapmaps_audio', audioAlertsEnabled ? '1' : '0');
   }, [audioAlertsEnabled]);
 
@@ -249,11 +313,25 @@ export default function App() {
   }, []);
 
   // Live GPS tracking (paused while desktop simulator runs)
+  const prevGpsPosRef = useRef<[number, number] | null>(null);
   useEffect(() => {
     if (isSimulating || !navigator.geolocation) return;
     const id = navigator.geolocation.watchPosition(
       (pos) => {
-        setPosition([pos.coords.latitude, pos.coords.longitude]);
+        const next: [number, number] = [pos.coords.latitude, pos.coords.longitude];
+        if (flightMode === 'travel' && prevGpsPosRef.current) {
+          const stepMi = haversineMiles(
+            prevGpsPosRef.current[0],
+            prevGpsPosRef.current[1],
+            next[0],
+            next[1]
+          );
+          if (stepMi < 5) {
+            flightDistanceFlownRef.current += stepMi;
+          }
+        }
+        prevGpsPosRef.current = next;
+        setPosition(next);
         if (typeof pos.coords.speed === 'number' && pos.coords.speed > 1.5) {
           setLiveGpsSpeedMph(Math.round(pos.coords.speed * 2.23694));
         }
@@ -267,7 +345,7 @@ export default function App() {
       { enableHighAccuracy: true, maximumAge: 5000 }
     );
     return () => navigator.geolocation.clearWatch(id);
-  }, [isSimulating, weather.fieldElevationFt]);
+  }, [isSimulating, flightMode, weather.fieldElevationFt]);
 
   // Load community pins from Supabase
   useEffect(() => {
@@ -296,13 +374,23 @@ export default function App() {
       .catch(() => setDataFreshness('AGING'));
   }, []);
 
+  const effectiveAvoidControlled =
+    aircraft.category === 'part103' || aircraft.category === 'paramotor'
+      ? true
+      : avoidControlledAirspace;
+
+  const activeFuelCalibration = useMemo(
+    () => getAircraftFuelCalibration(fuelCalStore, aircraft.id),
+    [fuelCalStore, aircraft.id]
+  );
+
   const cruiseMph = Math.round(aircraft.cruiseSpeedKts * 1.15078);
   const groundSpeedMph = isSimulating ? cruiseMph : (liveGpsSpeedMph ?? cruiseMph);
   const groundSpeedKts = Math.round(groundSpeedMph / 1.15078);
 
   const fuelCalc = useMemo(
-    () => calculateFuelAndRange(aircraft, groundSpeedMph, fuelRemainingGal),
-    [aircraft, groundSpeedMph, fuelRemainingGal]
+    () => calculateFuelAndRange(aircraft, groundSpeedMph, fuelRemainingGal, activeFuelCalibration),
+    [aircraft, groundSpeedMph, fuelRemainingGal, activeFuelCalibration]
   );
 
   const glideRadiusMiles = useMemo(
@@ -315,16 +403,49 @@ export default function App() {
     [aircraft, weather]
   );
 
-  const route = useMemo(
-    () => computeSafeVfrRoute(position, destination, aircraft, fuelCalc.safeRangeMiles, true),
-    [position, destination, aircraft, fuelCalc.safeRangeMiles]
+  // Planning route (frozen into lockedRouteWaypoints when actively flying so the route never clips/jumps!)
+  const plannedRoute = useMemo(
+    () =>
+      computeSafeVfrRoute(
+        position,
+        destination,
+        aircraft,
+        fuelCalc.safeRangeMiles,
+        true,
+        effectiveAvoidControlled,
+        manualPitStops
+      ),
+    [
+      position,
+      destination,
+      aircraft,
+      fuelCalc.safeRangeMiles,
+      effectiveAvoidControlled,
+      manualPitStops,
+    ]
   );
 
-  // Live Airspace Proximity Monitor (5-second auto-dismissing map alert + cockpit chime/voice)
+  const displayedRouteWaypoints = useMemo(() => {
+    if (flightMode === 'travel' && activeRemainingWaypoints && activeRemainingWaypoints.length >= 2) {
+      return activeRemainingWaypoints;
+    }
+    if (flightMode === 'travel' && lockedRouteWaypoints && lockedRouteWaypoints.length >= 2) {
+      return lockedRouteWaypoints;
+    }
+    return plannedRoute.waypoints;
+  }, [flightMode, activeRemainingWaypoints, lockedRouteWaypoints, plannedRoute.waypoints]);
+
+  // Live Airspace Proximity Monitor (5.5-second auto-dismissing map alert + Emergency Directions)
   useEffect(() => {
     if (flightMode !== 'travel' && !isSimulating) return;
 
-    const prox = detectAirspaceProximity(position[0], position[1], aircraft, 4.0);
+    const prox = detectAirspaceProximity(
+      position[0],
+      position[1],
+      aircraft,
+      effectiveAvoidControlled,
+      4.0
+    );
     if (!prox) return;
 
     const alertKey = `${prox.zone.id}:${prox.inside ? 'in' : 'near'}:${aircraft.category}`;
@@ -333,9 +454,7 @@ export default function App() {
     if (nowMs - lastFired < 30000) return;
     lastAlertKeyRef.current[alertKey] = nowMs;
 
-    const distPhrase = prox.inside
-      ? 'INSIDE ZONE NOW'
-      : `${prox.distanceToEdgeMiles} MI AWAY`;
+    const distPhrase = prox.inside ? 'INSIDE ZONE NOW' : `${prox.distanceToEdgeMiles} MI AWAY`;
 
     const severity: MapToastAlert['severity'] =
       prox.permission.status === 'PROHIBITED'
@@ -355,113 +474,206 @@ export default function App() {
         title: `${prox.zone.name} (${distPhrase})`,
         subtitle: `Floor ${prox.zone.floorFt} · Ceiling ${prox.zone.ceilingFt}`,
         vehicleLine: prox.permission.detailMessage,
+        emergencyDirections: prox.permission.emergencyDirections,
       },
       spoken,
-      5000
+      5500
     );
-  }, [position, aircraft, flightMode, isSimulating, showTimedMapToast]);
+  }, [position, aircraft, effectiveAvoidControlled, flightMode, isSimulating, showTimedMapToast]);
 
-  // Low-Fuel 5-Second Alert while flying
+  // Low-Fuel Alert (<= 20%) + Optional Auto-Direct to Closest Safe Landing Spot + Critical Fuel (<= 10%)
   useEffect(() => {
     if (flightMode !== 'travel') {
       lowFuelAlertedRef.current = false;
+      criticalFuelAlertedRef.current = false;
       return;
     }
+
+    // Reset guards if pilot refueled above low-fuel threshold
+    if (!fuelCalc.isLowFuel) {
+      lowFuelAlertedRef.current = false;
+      criticalFuelAlertedRef.current = false;
+      return;
+    }
+
+    const [curLat, curLon] = positionRef.current;
+    const nearest = findNearestSafeLandingForCraft(
+      curLat,
+      curLon,
+      aircraft,
+      effectiveAvoidControlled
+    );
+    const shortName = aircraft.name.split('(')[0].trim();
+    const hdgStr = nearest.headingDeg.toString().padStart(3, '0');
+
+    // Stage 1: 20% Low Fuel Alert (+ automatic redirect if enabled in Settings)
     if (fuelCalc.isLowFuel && !lowFuelAlertedRef.current) {
       lowFuelAlertedRef.current = true;
+
+      if (autoDivertLowFuel && !divertTarget) {
+        setDivertTarget([nearest.stop.lat, nearest.stop.lon]);
+        setDivertTargetStop(nearest.stop);
+        setDivertReason('low_fuel');
+
+        showTimedMapToast(
+          {
+            severity: 'prohibited',
+            badge: `LOW FUEL (${fuelCalc.fuelPercent}%) — AUTO-DIVERT`,
+            title: `Directed → ${nearest.stop.code} (${nearest.distanceMiles} MI · HDG ${hdgStr}°)`,
+            subtitle: `${fuelRemainingGal.toFixed(1)} GAL left · ${nearest.stop.name} · CTAF ${nearest.stop.ctafFreq}`,
+            vehicleLine: `Auto-directed to closest safe LZ for ${shortName} (toggle off in Settings).`,
+            emergencyDirections: `Turn to HDG ${hdgStr}° toward ${nearest.stop.code}. Pull back to best-range cruise speed and keep a clear field inside your green glide ring.`,
+          },
+          `Low fuel warning, ${fuelCalc.fuelPercent} percent remaining. Auto-directing to closest safe landing spot ${nearest.stop.name}, heading ${nearest.headingDeg} degrees, ${Math.round(nearest.distanceMiles)} miles away.`,
+          6500
+        );
+      } else {
+        showTimedMapToast(
+          {
+            severity: 'prohibited',
+            badge: `LOW FUEL WARNING (${fuelCalc.fuelPercent}%)`,
+            title: `${fuelRemainingGal.toFixed(1)} GAL LEFT (${fuelCalc.safeRangeMiles} MI RANGE)`,
+            subtitle: `Closest safe LZ: ${nearest.stop.code} (${nearest.distanceMiles} MI · HDG ${hdgStr}° · CTAF ${nearest.stop.ctafFreq})`,
+            vehicleLine: divertTarget
+              ? `Currently diverting to ${divertTargetStop?.code ?? nearest.stop.code}.`
+              : `20% Auto-Divert is OFF — tap DIVERT anytime to redirect to ${nearest.stop.code}.`,
+            emergencyDirections: `Reduce throttle slightly to best-range cruise speed, climb conservatively to widen your green glide ring, and divert to ${nearest.stop.code} or the nearest suitable strip.`,
+          },
+          `Low fuel warning, ${fuelCalc.fuelPercent} percent remaining. Closest safe landing spot is ${nearest.stop.name}, ${Math.round(nearest.distanceMiles)} miles away.`,
+          6000
+        );
+      }
+      return;
+    }
+
+    // Stage 2: Critical Fuel Follow-Up Alert (<= 10%)
+    if (fuelCalc.isCriticalFuel && !criticalFuelAlertedRef.current) {
+      criticalFuelAlertedRef.current = true;
       showTimedMapToast(
         {
           severity: 'prohibited',
-          badge: 'LOW FUEL RESERVE',
-          title: `${fuelRemainingGal.toFixed(1)} GAL LEFT (${fuelCalc.safeRangeMiles} MI)`,
-          subtitle: 'Approaching minimum reserve fuel — plan immediate fuel stop or divert.',
-          vehicleLine: 'Tap DIVERT for nearest free public landing strip.',
+          badge: `CRITICAL FUEL (${fuelCalc.fuelPercent}%)`,
+          title: `LAND IMMEDIATELY → ${nearest.stop.code} (${nearest.distanceMiles} MI · HDG ${hdgStr}°)`,
+          subtitle: `Only ${fuelRemainingGal.toFixed(1)} GAL left — ${nearest.stop.name} · CTAF ${nearest.stop.ctafFreq}`,
+          vehicleLine: `Prepare for immediate precautionary landing for ${shortName}.`,
+          emergencyDirections: `Commit to landing now. Fly HDG ${hdgStr}° to ${nearest.stop.code} or pick the best open field inside your green glide ring before engine-out.`,
         },
-        'Low fuel warning. Approaching fuel reserve. Consider diverting to the nearest airport.',
-        5000
+        `Critical fuel alert, ${fuelCalc.fuelPercent} percent remaining. Land immediately at ${nearest.stop.name} or the nearest clear field.`,
+        6500
       );
     }
-  }, [flightMode, fuelCalc.isLowFuel, fuelCalc.safeRangeMiles, fuelRemainingGal, showTimedMapToast]);
+  }, [
+    flightMode,
+    fuelCalc.isLowFuel,
+    fuelCalc.isCriticalFuel,
+    fuelCalc.fuelPercent,
+    fuelCalc.safeRangeMiles,
+    fuelRemainingGal,
+    autoDivertLowFuel,
+    divertTarget,
+    divertTargetStop,
+    aircraft,
+    effectiveAvoidControlled,
+    showTimedMapToast,
+  ]);
 
-  // Desktop Flight Simulator — follows curved avoidance waypoints and updates exact leg heading
-  const simWaypointsRef = useRef<[number, number][]>(route.waypoints);
-  const simSegIdxRef = useRef(0);
-  const simProgressRef = useRef(0);
+  // Smooth requestAnimationFrame Arc-Length Flight Simulator (Zero circling, zero clipping, zero ring lag!)
+  const simWaypointsRef = useRef<[number, number][]>([]);
+  const simDistTraveledRef = useRef<number>(0);
+  const simSmoothedHeadingRef = useRef<number>(0);
+  const simSpeedRef = useRef<number>(simSpeedMultiplier);
+  const simAdjustedGphRef = useRef<number>(fuelCalc.adjustedGph);
+  const simCruiseMphRef = useRef<number>(cruiseMph);
+  const fieldElevationRef = useRef<number>(weather.fieldElevationFt);
+
+  simSpeedRef.current = simSpeedMultiplier;
+  simAdjustedGphRef.current = fuelCalc.adjustedGph;
+  simCruiseMphRef.current = cruiseMph;
+  fieldElevationRef.current = weather.fieldElevationFt;
 
   useEffect(() => {
     if (!isSimulating) {
-      setSimActiveHeading(null);
       return;
     }
 
-    const targetWaypoints: [number, number][] = divertTarget
+    // Lock the exact active polyline once when sim starts (or when divertTarget switches)
+    const activeWps: [number, number][] = divertTarget
       ? [position, divertTarget]
-      : route.waypoints.length >= 2
-      ? route.waypoints
+      : lockedRouteWaypoints && lockedRouteWaypoints.length >= 2
+      ? lockedRouteWaypoints
+      : plannedRoute.waypoints.length >= 2
+      ? plannedRoute.waypoints
       : [position, destination];
 
-    simWaypointsRef.current = targetWaypoints;
-    simSegIdxRef.current = 0;
-    simProgressRef.current = 0;
+    simWaypointsRef.current = activeWps;
+    simDistTraveledRef.current = 0;
 
-    const tickMs = 500;
-    const milesPerTick = (Math.max(25, cruiseMph) / 3600) * (tickMs / 1000) * simSpeedMultiplier;
-    const fuelPerTick = (aircraft.burnRateGph / 3600) * (tickMs / 1000) * simSpeedMultiplier;
+    if (activeWps.length >= 2 && simActiveHeading === null) {
+      const startHdg = bearingDegrees(
+        activeWps[0][0],
+        activeWps[0][1],
+        activeWps[1][0],
+        activeWps[1][1]
+      );
+      simSmoothedHeadingRef.current = startHdg;
+      setSimActiveHeading(startHdg);
+    }
 
-    const timer = window.setInterval(() => {
-      const wps = simWaypointsRef.current;
-      const idx = simSegIdxRef.current;
-      if (idx >= wps.length - 1) {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let altPhase = 0;
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const milesStep = (Math.max(25, simCruiseMphRef.current) / 3600) * dt * simSpeedRef.current;
+      const fuelStep = (simAdjustedGphRef.current / 3600) * dt * simSpeedRef.current;
+
+      simDistTraveledRef.current += milesStep;
+      flightDistanceFlownRef.current += milesStep;
+
+      const sample = samplePolylineAtDistance(simWaypointsRef.current, simDistTraveledRef.current);
+
+      // Smooth shortest-angle turn interpolation (-180..+180) so icon never spins 360°
+      const delta = ((sample.headingDeg - simSmoothedHeadingRef.current + 540) % 360) - 180;
+      const smoothHdg =
+        (simSmoothedHeadingRef.current + delta * Math.min(1, dt * 6.5) + 360) % 360;
+      simSmoothedHeadingRef.current = smoothHdg;
+
+      setPosition(sample.position);
+      setSimActiveHeading(Math.round(smoothHdg));
+      setActiveRemainingWaypoints(sample.remainingWaypoints);
+      setActiveRemainingMiles(sample.remainingMiles);
+
+      altPhase += dt * 1.4;
+      const gentleAltAgl = Math.round(1050 + Math.sin(altPhase) * 45);
+      setLiveAltAglFt(gentleAltAgl);
+      setLiveAltMslFt(fieldElevationRef.current + gentleAltAgl);
+      setFuelRemainingGal((gal) => Math.max(0, Number((gal - fuelStep).toFixed(4))));
+
+      if (sample.finished) {
         setIsSimulating(false);
         return;
       }
 
-      const [aLat, aLon] = wps[idx];
-      const [bLat, bLon] = wps[idx + 1];
-      const segMiles = Math.max(0.2, haversineMiles(aLat, aLon, bLat, bLon));
+      rafId = window.requestAnimationFrame(step);
+    };
 
-      setSimActiveHeading(bearingDegrees(aLat, aLon, bLat, bLon));
-      simProgressRef.current += milesPerTick / segMiles;
-
-      if (simProgressRef.current >= 1) {
-        setPosition([bLat, bLon]);
-        simSegIdxRef.current += 1;
-        simProgressRef.current = 0;
-        if (simSegIdxRef.current >= wps.length - 1) {
-          setIsSimulating(false);
-        }
-      } else {
-        const nextPos = interpolatePoint(aLat, aLon, bLat, bLon, simProgressRef.current);
-        setPosition(nextPos);
-      }
-
-      setLiveAltAglFt((alt) =>
-        Math.max(600, Math.min(1800, alt + Math.round((Math.random() - 0.5) * 14)))
-      );
-      setLiveAltMslFt(weather.fieldElevationFt + 1000);
-      setFuelRemainingGal((gal) => Math.max(0, Number((gal - fuelPerTick).toFixed(3))));
-    }, tickMs);
-
-    return () => window.clearInterval(timer);
-  }, [
-    isSimulating,
-    simSpeedMultiplier,
-    divertTarget,
-    aircraft.burnRateGph,
-    cruiseMph,
-    weather.fieldElevationFt,
-  ]);
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isSimulating, divertTarget]);
 
   const daylight = useMemo(
     () => getDaylightStatus(position[0], position[1], aircraft.has3miStrobe, clockNow),
     [position, aircraft.has3miStrobe, clockNow]
   );
 
-  // Heading points along the ACTUAL next waypoint (curves cleanly around forbidden bubbles!)
+  // Heading points along the ACTUAL next waypoint cleanly
   const nextWaypoint = divertTarget
     ? divertTarget
-    : route.waypoints.length >= 2
-    ? route.waypoints[1]
+    : displayedRouteWaypoints.length >= 2
+    ? displayedRouteWaypoints[1]
     : destination;
 
   const computedLegHeading = bearingDegrees(
@@ -470,11 +682,15 @@ export default function App() {
     nextWaypoint[0],
     nextWaypoint[1]
   );
-  const headingDeg = isSimulating && simActiveHeading !== null ? simActiveHeading : computedLegHeading;
+  const headingDeg =
+    isSimulating && simActiveHeading !== null ? simActiveHeading : computedLegHeading;
 
   const distanceToDestMi = divertTarget
     ? Math.round(haversineMiles(position[0], position[1], divertTarget[0], divertTarget[1]))
-    : route.totalMiles;
+    : flightMode === 'travel' && activeRemainingMiles !== null
+    ? Math.round(activeRemainingMiles)
+    : plannedRoute.totalMiles;
+
   const etaMinutes = Math.round((distanceToDestMi / Math.max(15, groundSpeedMph)) * 60);
   const etaPastSunset = daylight.isLegalNow && etaMinutes > daylight.minutesRemaining;
 
@@ -483,24 +699,17 @@ export default function App() {
     [weather.windSpeedKts, weather.windDirectionDeg, headingDeg]
   );
 
-  // Find closest airport to current position for quick glance
-  const nearestField = useMemo(() => {
-    let best = STARTER_PIT_STOPS[0];
-    let bestD = Infinity;
-    for (const s of STARTER_PIT_STOPS) {
-      const d = haversineMiles(position[0], position[1], s.lat, s.lon);
-      if (d < bestD) {
-        bestD = d;
-        best = s;
-      }
-    }
-    return { code: best.code, distMi: Math.round(bestD) };
-  }, [position]);
+  // Closest craft-compatible safe landing spot for telemetry & Emergency Divert Modal
+  const nearestSafeForCraft = useMemo(
+    () =>
+      findNearestSafeLandingForCraft(position[0], position[1], aircraft, effectiveAvoidControlled),
+    [position, aircraft, effectiveAvoidControlled]
+  );
 
   const nextCueLabel = divertTarget
-    ? 'DIVERTING TO NEAREST SAFE FIELD'
-    : route.avoidedHazards.length > 0
-    ? `ROUTING CLEAR OF ${route.avoidedHazards[0].toUpperCase()}`
+    ? `${divertReason === 'low_fuel' ? 'LOW FUEL DIVERT' : 'DIVERTING'} → ${divertTargetStop?.code ?? 'SAFE LZ'}`
+    : plannedRoute.avoidedHazards.length > 0
+    ? `ROUTING CLEAR OF ${plannedRoute.avoidedHazards[0].toUpperCase()}`
     : snappedLandingZone
     ? `DIRECT → ${snappedLandingZone.code} (${snappedLandingZone.name})`
     : 'DIRECT TO DESTINATION PIN';
@@ -509,13 +718,20 @@ export default function App() {
     ? {
         level: 'DANGER',
         kind: 'FUEL',
-        message: `Low fuel (${fuelRemainingGal.toFixed(1)} gal). Tap DIVERT or head to nearest pit stop ${nearestField.code} (${nearestField.distMi} mi).`,
+        message: `${fuelCalc.isCriticalFuel ? 'CRITICAL' : 'Low'} fuel (${fuelCalc.fuelPercent}% · ${fuelRemainingGal.toFixed(1)} gal). ${
+          divertReason === 'low_fuel' && divertTargetStop
+            ? `Auto-directed to ${divertTargetStop.code} (${nearestSafeForCraft.distanceMiles} mi).`
+            : `Closest safe LZ: ${nearestSafeForCraft.stop.code} (${nearestSafeForCraft.distanceMiles} mi).`
+        }`,
+        emergencyDirections:
+          'Throttle back slightly to best-range airspeed, keep a clear field inside your green glide ring, and land at the closest compatible strip.',
       }
     : mtnHazard.level !== 'NONE' && mtnHazard.spokenAlert
     ? {
         level: mtnHazard.level === 'SEVERE_ROTOR' ? 'DANGER' : 'CAUTION',
         kind: 'MOUNTAIN_ROTOR',
         message: mtnHazard.spokenAlert,
+        emergencyDirections: mtnHazard.emergencyDirections,
       }
     : !daylight.isLegalNow || daylight.minutesRemaining < 45 || etaPastSunset
     ? {
@@ -526,6 +742,8 @@ export default function App() {
           : etaPastSunset
           ? `Your ETA (${etaMinutes} min) lands AFTER legal sunset (${daylight.targetTimeFormatted}). Choose a closer LZ.`
           : `Legal VFR daylight ending in ${daylight.minutesRemaining} min — divert to nearest landing field.`,
+        emergencyDirections:
+          'Do not push into dusk. Select a closer safe landing field now or tap DIVERT to land well before legal twilight ends.',
       }
     : null;
 
@@ -541,24 +759,39 @@ export default function App() {
     windComponents,
     fuelRemainingGal,
     fuelPercent: fuelCalc.fuelPercent,
+    fuelCalibrationFactor: fuelCalc.calibrationFactor,
+    fuelFlightsLogged: fuelCalc.flightsLogged,
     isLowFuel: fuelCalc.isLowFuel,
+    isCriticalFuel: fuelCalc.isCriticalFuel,
     safeRangeMiles: fuelCalc.safeRangeMiles,
     liveMpg: fuelCalc.liveMpg,
     daylight,
     etaPastSunset,
     distanceToDestMi,
     etaMinutes,
-    nextPitStopCode: nearestField.code,
-    nextPitStopDistMi: nearestField.distMi,
+    nextPitStopCode: nearestSafeForCraft.stop.code,
+    nextPitStopDistMi: Math.round(nearestSafeForCraft.distanceMiles),
     dataFreshness,
     activeAlert,
   };
 
-  // Pin Placement Handler — Auto-snaps to safest/FREE landing location + routes around forbidden areas
+  // Pin Placement Handler — Craft-matched Auto-Snap + Forbidden/Controlled Airspace Routing
   const handleSetDestinationPin = useCallback(
     (rawLat: number, rawLon: number) => {
       setDivertTarget(null);
-      const snap = snapToSafestFreeLanding(rawLat, rawLon, aircraft, autoSnapLanding);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+      setLockedRouteWaypoints(null);
+      setActiveRemainingWaypoints(null);
+      setActiveRemainingMiles(null);
+
+      const snap = snapToSafestFreeLanding(
+        rawLat,
+        rawLon,
+        aircraft,
+        autoSnapLanding,
+        effectiveAvoidControlled
+      );
       const targetCoords: [number, number] = [snap.lat, snap.lon];
       setDestination(targetCoords);
       setSnappedLandingZone(snap.landingZone);
@@ -568,20 +801,22 @@ export default function App() {
         targetCoords,
         aircraft,
         fuelCalc.safeRangeMiles,
-        true
+        true,
+        effectiveAvoidControlled,
+        manualPitStops
       );
 
       if (snap.snapped && snap.landingZone) {
         const avoidedLine =
           previewRoute.avoidedHazards.length > 0
             ? `Auto-routed around: ${previewRoute.avoidedHazards.join(', ')}`
-            : `Efficient VFR track (${previewRoute.totalMiles} MI · ${previewRoute.estimatedHours} HRS)`;
+            : `Clean VFR track (${previewRoute.totalMiles} MI · ${previewRoute.estimatedHours} HRS)`;
         showTimedMapToast(
           {
             severity: 'info',
-            badge: snap.landingZone.isFreeLanding ? 'FREE SAFE LZ SNAP' : 'SAFE LZ SNAP',
+            badge: snap.landingZone.isFreeLanding ? 'CRAFT-MATCHED FREE LZ' : 'CRAFT-MATCHED LZ',
             title: `${snap.landingZone.code} — ${snap.landingZone.name}`,
-            subtitle: `${snap.landingZone.landingFeeNote} · ${snap.landingZone.surface} · ${snap.snapDistanceMiles} mi from tap`,
+            subtitle: `${snap.landingZone.surface} (${snap.landingZone.runwayLengthFt} ft) · ${snap.snapDistanceMiles} mi from tap`,
             vehicleLine: avoidedLine,
           },
           undefined,
@@ -591,9 +826,9 @@ export default function App() {
         showTimedMapToast(
           {
             severity: 'caution',
-            badge: 'FORBIDDEN AIRSPACE DETOUR',
+            badge: 'AIRSPACE DETOUR PLOTTED',
             title: `Route adjusted (${previewRoute.totalMiles} MI)`,
-            subtitle: `Efficient path plotted around: ${previewRoute.avoidedHazards.join(', ')}`,
+            subtitle: `Clean tangent path plotted around: ${previewRoute.avoidedHazards.join(', ')}`,
             vehicleLine: `Configured for ${aircraft.name}`,
           },
           `Route adjusted around ${previewRoute.avoidedHazards[0]}.`,
@@ -601,47 +836,116 @@ export default function App() {
         );
       }
     },
-    [aircraft, autoSnapLanding, position, fuelCalc.safeRangeMiles, showTimedMapToast]
+    [
+      aircraft,
+      autoSnapLanding,
+      effectiveAvoidControlled,
+      position,
+      fuelCalc.safeRangeMiles,
+      manualPitStops,
+      showTimedMapToast,
+    ]
   );
 
   // Direct selection from Airport Search or Airport Popup "SET AS DESTINATION"
   const handleSelectAirportDirect = useCallback(
     (stop: PitStop) => {
       setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+      setLockedRouteWaypoints(null);
+      setActiveRemainingWaypoints(null);
+      setActiveRemainingMiles(null);
+
       const coords: [number, number] = [stop.lat, stop.lon];
       setDestination(coords);
       setSnappedLandingZone(stop);
       setAirportQuery('');
+      // Remove from manual pitstops if it just became the final destination
+      setManualPitStops((prev) => prev.filter((p) => p.code !== stop.code));
 
       const previewRoute = computeSafeVfrRoute(
         position,
         coords,
         aircraft,
         fuelCalc.safeRangeMiles,
-        true
+        true,
+        effectiveAvoidControlled,
+        manualPitStops.filter((p) => p.code !== stop.code)
       );
 
+      const fits = isLandingSpotSuitableForCraft(stop, aircraft);
       showTimedMapToast(
         {
-          severity: 'info',
-          badge: stop.isFreeLanding ? 'FREE DESTINATION SET' : 'DESTINATION SET',
+          severity: fits ? 'info' : 'caution',
+          badge: fits
+            ? stop.isFreeLanding
+              ? 'FREE DESTINATION SET'
+              : 'DESTINATION SET'
+            : 'CHECK RUNWAY / CRAFT FIT',
           title: `${stop.code} — ${stop.name}`,
-          subtitle: `${previewRoute.totalMiles} MI · ${previewRoute.estimatedHours} HRS · CTAF ${stop.ctafFreq}`,
+          subtitle: `${previewRoute.totalMiles} MI · ${stop.surface} (${stop.runwayLengthFt} ft) · CTAF ${stop.ctafFreq}`,
           vehicleLine:
             previewRoute.avoidedHazards.length > 0
               ? `Auto-routed clear of: ${previewRoute.avoidedHazards.join(', ')}`
               : stop.landingFeeNote,
+          emergencyDirections: !fits
+            ? `Verify runway length and traffic rules before flying a ${aircraft.name.split('(')[0].trim()} into ${stop.code}.`
+            : undefined,
         },
         undefined,
         5000
       );
     },
-    [aircraft, position, fuelCalc.safeRangeMiles, showTimedMapToast]
+    [
+      aircraft,
+      position,
+      fuelCalc.safeRangeMiles,
+      effectiveAvoidControlled,
+      manualPitStops,
+      showTimedMapToast,
+    ]
   );
 
-  const handleSubmitWazeReport = useCallback(
+  // Add or Remove Optional Manual Fuel Pitstop (even when range doesn't require one!)
+  const handleToggleManualPitStop = useCallback(
+    (stop: PitStop) => {
+      setManualPitStops((prev) => {
+        const exists = prev.some((p) => p.code === stop.code);
+        if (exists) {
+          showTimedMapToast(
+            {
+              severity: 'info',
+              badge: 'PITSTOP REMOVED',
+              title: `${stop.code} removed from route`,
+              subtitle: 'Route recalculated without this optional fuel stop.',
+              vehicleLine: stop.name,
+            },
+            undefined,
+            3500
+          );
+          return prev.filter((p) => p.code !== stop.code);
+        }
+        showTimedMapToast(
+          {
+            severity: 'info',
+            badge: 'OPTIONAL FUEL PITSTOP ADDED',
+            title: `${stop.code} — ${stop.name}`,
+            subtitle: `Added to route for optional refuel/rest · ${stop.fuelType}`,
+            vehicleLine: `${stop.landingFeeNote} · CTAF ${stop.ctafFreq}`,
+          },
+          undefined,
+          4500
+        );
+        return [...prev, stop];
+      });
+    },
+    [showTimedMapToast]
+  );
+
+  const handleSubmitPilotReport = useCallback(
     async (type: PilotReportType) => {
-      const meta = WAZE_REPORT_META[type];
+      const meta = PILOT_REPORT_META[type];
       const newPin: CommunityPin = {
         id: `local-${Date.now()}`,
         lat: position[0] + 0.008,
@@ -655,7 +959,7 @@ export default function App() {
       showTimedMapToast(
         {
           severity: 'info',
-          badge: 'WAZE REPORT DROPPED',
+          badge: 'PILOT PIN DROPPED',
           title: meta.title,
           subtitle: 'Shared on the live map for nearby flyers (auto-expires in 6 hrs).',
           vehicleLine: meta.notes,
@@ -680,6 +984,16 @@ export default function App() {
   );
 
   const handleLaunchTravelMode = (startSim: boolean) => {
+    const snapshotWps =
+      plannedRoute.waypoints.length >= 2 ? plannedRoute.waypoints : [position, destination];
+    setLockedRouteWaypoints(snapshotWps);
+    setActiveRemainingWaypoints(snapshotWps);
+    setActiveRemainingMiles(plannedRoute.totalMiles);
+
+    flightStartFuelRef.current = fuelRemainingGal;
+    flightDistanceFlownRef.current = 0;
+    flightWasSimRef.current = startSim;
+
     setShowPreflight(false);
     setFlightMode('travel');
     setWindowMode('full');
@@ -688,7 +1002,7 @@ export default function App() {
     }
     if (audioAlertsEnabled) {
       speakCockpitMessage(
-        `Travel mode active. Heading ${headingDeg} degrees, ${distanceToDestMi} miles to ${
+        `Travel mode active. Heading ${headingDeg} degrees, ${plannedRoute.totalMiles} miles to ${
           snappedLandingZone ? snappedLandingZone.name : 'destination'
         }.`
       );
@@ -696,23 +1010,82 @@ export default function App() {
   };
 
   const handleEndTrip = () => {
+    const flown = flightDistanceFlownRef.current;
+    const startFuel = flightStartFuelRef.current;
+    const wasSim = flightWasSimRef.current;
+
     setIsSimulating(false);
     setFlightMode('planning');
     setDivertTarget(null);
+    setDivertTargetStop(null);
+    setDivertReason(null);
+    setLockedRouteWaypoints(null);
+    setActiveRemainingWaypoints(null);
+    setActiveRemainingMiles(null);
+    setSimActiveHeading(null);
+
+    // Prompt optional Post-Flight Fuel Calibration if meaningful distance was flown
+    if (flown >= 0.5 && startFuel - fuelRemainingGal > 0.03) {
+      setFuelCalPrompt({
+        wasSimFlight: wasSim,
+        startFuelGal: startFuel,
+        estimatedEndFuelGal: fuelRemainingGal,
+        distanceFlownMiles: flown,
+      });
+    }
+  };
+
+  const handleSaveFuelCalibration = (actualRemainingGal: number) => {
+    if (!fuelCalPrompt) return;
+    const expectedBurn = Math.max(0, fuelCalPrompt.startFuelGal - fuelCalPrompt.estimatedEndFuelGal);
+    const actualBurn = Math.max(0, fuelCalPrompt.startFuelGal - actualRemainingGal);
+    const { store, entry } = recordFlightFuelCalibration(
+      fuelCalStore,
+      aircraft.id,
+      expectedBurn,
+      actualBurn
+    );
+    setFuelCalStore(store);
+    setFuelRemainingGal(actualRemainingGal);
+    setFuelCalPrompt(null);
+
+    showTimedMapToast(
+      {
+        severity: 'info',
+        badge: 'FUEL METER CALIBRATED',
+        title: `Burn Factor Updated → ${entry.factor.toFixed(2)}x`,
+        subtitle: `Saved from ${entry.flightsLogged} logged flight${entry.flightsLogged === 1 ? '' : 's'} for ${aircraft.name.split('(')[0].trim()}.`,
+        vehicleLine: 'Future fuel burn & safe range calculations now reflect your real craft.',
+      },
+      undefined,
+      4500
+    );
   };
 
   const handleResetDemoPosition = () => {
     setIsSimulating(false);
     setPosition(DEFAULT_START);
+    setDivertTarget(null);
+    setDivertTargetStop(null);
+    setDivertReason(null);
+    setLockedRouteWaypoints(null);
+    setActiveRemainingWaypoints(null);
+    setActiveRemainingMiles(null);
+    setSimActiveHeading(null);
     setFuelRemainingGal(aircraft.mainTankGal + aircraft.auxTankGal);
     lowFuelAlertedRef.current = false;
+    criticalFuelAlertedRef.current = false;
     lastAlertKeyRef.current = {};
   };
 
   const handleToggleSimulate = () => {
     if (!isSimulating) {
-      setFlightMode('travel');
-      setIsSimulating(true);
+      if (flightMode !== 'travel') {
+        handleLaunchTravelMode(true);
+      } else {
+        flightWasSimRef.current = true;
+        setIsSimulating(true);
+      }
     } else {
       setIsSimulating(false);
     }
@@ -722,32 +1095,95 @@ export default function App() {
     setSimSpeedMultiplier((s) => (s === 5 ? 15 : s === 15 ? 30 : 5));
   };
 
-  const handleEmergencyDivert = () => {
-    let closest = STARTER_PIT_STOPS[0];
-    let bestScore = Infinity;
-    for (const s of STARTER_PIT_STOPS) {
-      const d = haversineMiles(position[0], position[1], s.lat, s.lon);
-      const score = d + (s.isFreeLanding ? 0 : 2);
-      if (score < bestScore) {
-        bestScore = score;
-        closest = s;
-      }
-    }
-    const bestD = haversineMiles(position[0], position[1], closest.lat, closest.lon);
-    setDivertTarget([closest.lat, closest.lon]);
-    const hdg = bearingDegrees(position[0], position[1], closest.lat, closest.lon);
+  // Opens the 2-Step Protected Emergency Divert & Beacon Modal (never triggers accidentally!)
+  const handleOpenEmergencyModal = () => {
+    setShowEmergencyModal(true);
+  };
+
+  const handleExecuteRedirectOnly = () => {
+    const { stop, distanceMiles, headingDeg: hdg } = nearestSafeForCraft;
+    setDivertTarget([stop.lat, stop.lon]);
+    setDivertTargetStop(stop);
+    setDivertReason('manual');
+    setShowEmergencyModal(false);
+
+    showTimedMapToast(
+      {
+        severity: 'caution',
+        badge: 'SAFE LZ REDIRECT ACTIVE',
+        title: `Turn HDG ${hdg.toString().padStart(3, '0')}° → ${stop.code} (${distanceMiles} MI)`,
+        subtitle: `${stop.name} · ${stop.surface} (${stop.runwayLengthFt} ft) · CTAF ${stop.ctafFreq}`,
+        vehicleLine: 'Navigation redirect only — no emergency beacon triggered.',
+        emergencyDirections: `Fly heading ${hdg.toString().padStart(3, '0')}° toward ${stop.code}. Maintain best glide / safe airspeed and announce intentions on ${stop.ctafFreq}.`,
+      },
+      `Divert route set. Turn heading ${hdg} degrees to ${stop.name}, ${Math.round(distanceMiles)} miles away.`,
+      5500
+    );
+  };
+
+  const handleExecuteConfirmedBeacon = () => {
+    const { stop, distanceMiles, headingDeg: hdg } = nearestSafeForCraft;
+    setDivertTarget([stop.lat, stop.lon]);
+    setDivertTargetStop(stop);
+    setDivertReason('manual');
+    setShowEmergencyModal(false);
 
     showTimedMapToast(
       {
         severity: 'prohibited',
-        badge: '1-TAP DIVERT ACTIVE',
-        title: `Turn HDG ${hdg}° → ${closest.code} (${Math.round(bestD)} MI)`,
-        subtitle: `${closest.name} · CTAF ${closest.ctafFreq} · ${closest.landingFeeNote}`,
-        vehicleLine: 'Emergency Guard Frequency: 121.5 MHz',
+        badge: isSimulating ? 'SIMULATED BEACON (LOCAL ONLY)' : 'EMERGENCY DIVERT + 121.5 GUARD',
+        title: `Turn HDG ${hdg.toString().padStart(3, '0')}° → ${stop.code} (${distanceMiles} MI)`,
+        subtitle: isSimulating
+          ? `TEST FLIGHT ONLY — NO SIGNAL TRANSMITTED · ${stop.name} · CTAF ${stop.ctafFreq}`
+          : `${stop.name} · CTAF ${stop.ctafFreq} · Tune handheld radio to Guard 121.5 MHz`,
+        vehicleLine: `${stop.landingFeeNote} · Fitted for ${aircraft.name.split('(')[0].trim()}`,
+        emergencyDirections: `1. Fly aircraft first — pitch for best glide. 2. Turn HDG ${hdg.toString().padStart(3, '0')}° to ${stop.code}. 3. Use your aviation VHF radio on 121.5 MHz or ELT for real distress calls.`,
       },
-      `Emergency divert active. Turn heading ${hdg} degrees to ${closest.name}, ${Math.round(bestD)} miles away. Emergency frequency 121.5.`,
-      5000
+      isSimulating
+        ? `Simulated emergency divert active. No signal transmitted. Turn heading ${hdg} degrees to ${stop.name}.`
+        : `Emergency divert confirmed. Turn heading ${hdg} degrees to ${stop.name}, ${Math.round(distanceMiles)} miles away. Tune handheld radio to 121.5.`,
+      6000
     );
+  };
+
+  const handleCancelDivert = () => {
+    setDivertTarget(null);
+    setDivertTargetStop(null);
+    setDivertReason(null);
+    const resumed = computeSafeVfrRoute(
+      position,
+      destination,
+      aircraft,
+      fuelCalc.safeRangeMiles,
+      true,
+      effectiveAvoidControlled,
+      manualPitStops
+    );
+    setLockedRouteWaypoints(resumed.waypoints);
+    setActiveRemainingWaypoints(resumed.waypoints);
+    setActiveRemainingMiles(resumed.totalMiles);
+    showTimedMapToast(
+      {
+        severity: 'info',
+        badge: 'ROUTE RESUMED',
+        title: snappedLandingZone ? `Resumed → ${snappedLandingZone.code}` : 'Resumed original route',
+        subtitle: `${resumed.totalMiles} MI remaining · Monitor fuel closely.`,
+        vehicleLine: 'Divert cleared — tap DIVERT anytime to redirect again.',
+      },
+      undefined,
+      4000
+    );
+  };
+
+  const handleTapRefueled = () => {
+    setFuelRemainingGal(aircraft.mainTankGal + aircraft.auxTankGal);
+    lowFuelAlertedRef.current = false;
+    criticalFuelAlertedRef.current = false;
+    if (divertReason === 'low_fuel') {
+      setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+    }
   };
 
   const filteredAirports = useMemo(() => {
@@ -757,6 +1193,20 @@ export default function App() {
       (s) => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
     ).slice(0, 5);
   }, [airportQuery]);
+
+  const availablePitStopOptions = useMemo(
+    () =>
+      STARTER_PIT_STOPS.filter(
+        (s) =>
+          s.code !== snappedLandingZone?.code && !manualPitStops.some((m) => m.code === s.code)
+      ),
+    [snappedLandingZone, manualPitStops]
+  );
+
+  const manualPitStopCodes = useMemo(
+    () => manualPitStops.map((s) => s.code),
+    [manualPitStops]
+  );
 
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
@@ -776,10 +1226,15 @@ export default function App() {
       {showHangar && (
         <HangarModal
           profile={aircraft}
+          fuelCalibration={activeFuelCalibration}
+          onResetFuelCalibration={(id) => {
+            setFuelCalStore((prev) => resetAircraftFuelCalibration(prev, id));
+          }}
           onChange={(updated) => {
             setAircraft(updated);
             setFuelRemainingGal(updated.mainTankGal + updated.auxTankGal);
             lowFuelAlertedRef.current = false;
+            criticalFuelAlertedRef.current = false;
             lastAlertKeyRef.current = {};
           }}
           onClose={() => setShowHangar(false)}
@@ -791,17 +1246,44 @@ export default function App() {
           profile={aircraft}
           weather={weather}
           position={position}
-          routeMiles={route.totalMiles}
+          routeMiles={plannedRoute.totalMiles}
           safeRangeMiles={fuelCalc.safeRangeMiles}
+          pitStopCount={plannedRoute.selectedPitStops.length}
           onUpdateWeather={setWeather}
           onLaunchTravelMode={handleLaunchTravelMode}
           onClose={() => setShowPreflight(false)}
         />
       )}
 
+      {showEmergencyModal && (
+        <EmergencyDivertModal
+          aircraft={aircraft}
+          isSimulating={isSimulating}
+          nearestSafe={nearestSafeForCraft}
+          emergencyDirectionsEnabled={emergencyDirectionsEnabled}
+          onRedirectOnly={handleExecuteRedirectOnly}
+          onConfirmBeacon={handleExecuteConfirmedBeacon}
+          onClose={() => setShowEmergencyModal(false)}
+        />
+      )}
+
+      {fuelCalPrompt && (
+        <FuelCalibrationModal
+          aircraft={aircraft}
+          wasSimFlight={fuelCalPrompt.wasSimFlight}
+          startFuelGal={fuelCalPrompt.startFuelGal}
+          estimatedEndFuelGal={fuelCalPrompt.estimatedEndFuelGal}
+          distanceFlownMiles={fuelCalPrompt.distanceFlownMiles}
+          currentCalibration={activeFuelCalibration}
+          onSaveActualFuel={handleSaveFuelCalibration}
+          onSkip={() => setFuelCalPrompt(null)}
+        />
+      )}
+
       {windowMode !== 'pip' && (
         <DashCluster
           aircraftName={aircraft.name}
+          aircraftCategory={aircraft.category}
           flightMode={flightMode}
           isSimulating={isSimulating}
           telemetry={telemetry}
@@ -811,12 +1293,18 @@ export default function App() {
           beginnerEasyLabels={beginnerEasyLabels}
           showGlideRing={showGlideRing}
           autoSnapLanding={autoSnapLanding}
+          autoDivertLowFuel={autoDivertLowFuel}
+          avoidControlledAirspace={effectiveAvoidControlled}
+          emergencyDirectionsEnabled={emergencyDirectionsEnabled}
           audioAlertsEnabled={audioAlertsEnabled}
           onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
           onTogglePro={() => setProLayer((p) => !p)}
           onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
           onToggleGlideRing={() => setShowGlideRing((v) => !v)}
           onToggleAutoSnapLanding={() => setAutoSnapLanding((v) => !v)}
+          onToggleAutoDivertLowFuel={() => setAutoDivertLowFuel((v) => !v)}
+          onToggleAvoidControlledAirspace={() => setAvoidControlledAirspace((v) => !v)}
+          onToggleEmergencyDirections={() => setEmergencyDirectionsEnabled((v) => !v)}
           onToggleAudioAlerts={() => setAudioAlertsEnabled((v) => !v)}
           onWindowModeChange={setWindowMode}
           onOpenHangar={() => setShowHangar(true)}
@@ -824,11 +1312,8 @@ export default function App() {
           onOpenGuide={() => setShowGuide(true)}
           onEndTrip={handleEndTrip}
           onToggleSimulate={handleToggleSimulate}
-          onEmergencyDivert={handleEmergencyDivert}
-          onTapRefueled={() => {
-            setFuelRemainingGal(aircraft.mainTankGal + aircraft.auxTankGal);
-            lowFuelAlertedRef.current = false;
-          }}
+          onEmergencyDivert={handleOpenEmergencyModal}
+          onTapRefueled={handleTapRefueled}
         />
       )}
 
@@ -841,6 +1326,8 @@ export default function App() {
             isSimulating={isSimulating}
             simSpeedMultiplier={simSpeedMultiplier}
             autoSnapLanding={autoSnapLanding}
+            avoidControlledAirspace={effectiveAvoidControlled}
+            emergencyDirectionsEnabled={emergencyDirectionsEnabled}
             showGlideRing={showGlideRing}
             glideRadiusMiles={glideRadiusMiles}
             aircraft={aircraft}
@@ -851,7 +1338,8 @@ export default function App() {
             nextCueLabel={nextCueLabel}
             distanceToDestMi={distanceToDestMi}
             safeRangeMiles={fuelCalc.safeRangeMiles}
-            route={route}
+            routeWaypoints={displayedRouteWaypoints}
+            manualPitStopCodes={manualPitStopCodes}
             divertTarget={divertTarget}
             pins={pins}
             liveAirspaceGeoJson={liveAirspace}
@@ -859,10 +1347,12 @@ export default function App() {
             onDismissToast={dismissMapToast}
             onMapClickSetDestination={handleSetDestinationPin}
             onSelectAirportDirect={handleSelectAirportDirect}
-            onSubmitWazeReport={handleSubmitWazeReport}
+            onToggleManualPitStop={handleToggleManualPitStop}
+            onSubmitPilotReport={handleSubmitPilotReport}
             onCycleSimSpeed={handleCycleSimSpeed}
             onToggleSimulate={handleToggleSimulate}
-            onEmergencyDivert={handleEmergencyDivert}
+            onEmergencyDivert={handleOpenEmergencyModal}
+            onCancelDivert={handleCancelDivert}
             onEndTrip={handleEndTrip}
           />
 
@@ -870,6 +1360,7 @@ export default function App() {
             <div className="absolute top-3 left-3 z-20">
               <DashCluster
                 aircraftName={aircraft.name}
+                aircraftCategory={aircraft.category}
                 flightMode={flightMode}
                 isSimulating={isSimulating}
                 telemetry={telemetry}
@@ -879,12 +1370,18 @@ export default function App() {
                 beginnerEasyLabels={beginnerEasyLabels}
                 showGlideRing={showGlideRing}
                 autoSnapLanding={autoSnapLanding}
+                autoDivertLowFuel={autoDivertLowFuel}
+                avoidControlledAirspace={effectiveAvoidControlled}
+                emergencyDirectionsEnabled={emergencyDirectionsEnabled}
                 audioAlertsEnabled={audioAlertsEnabled}
                 onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
                 onTogglePro={() => setProLayer((p) => !p)}
                 onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
                 onToggleGlideRing={() => setShowGlideRing((v) => !v)}
                 onToggleAutoSnapLanding={() => setAutoSnapLanding((v) => !v)}
+                onToggleAutoDivertLowFuel={() => setAutoDivertLowFuel((v) => !v)}
+                onToggleAvoidControlledAirspace={() => setAvoidControlledAirspace((v) => !v)}
+                onToggleEmergencyDirections={() => setEmergencyDirectionsEnabled((v) => !v)}
                 onToggleAudioAlerts={() => setAudioAlertsEnabled((v) => !v)}
                 onWindowModeChange={setWindowMode}
                 onOpenHangar={() => setShowHangar(true)}
@@ -892,11 +1389,8 @@ export default function App() {
                 onOpenGuide={() => setShowGuide(true)}
                 onEndTrip={handleEndTrip}
                 onToggleSimulate={handleToggleSimulate}
-                onEmergencyDivert={handleEmergencyDivert}
-                onTapRefueled={() => {
-                  setFuelRemainingGal(aircraft.mainTankGal + aircraft.auxTankGal);
-                  lowFuelAlertedRef.current = false;
-                }}
+                onEmergencyDivert={handleOpenEmergencyModal}
+                onTapRefueled={handleTapRefueled}
               />
             </div>
           )}
@@ -946,7 +1440,7 @@ export default function App() {
                   type="text"
                   value={airportQuery}
                   onChange={(e) => setAirportQuery(e.target.value)}
-                  placeholder="Search field (KAJR, KDZJ, 9A0...)"
+                  placeholder="Search field (KAJR, KDZJ, PPG1...)"
                   className="w-full bg-transparent text-xs font-mono focus:outline-none"
                 />
               </div>
@@ -1018,7 +1512,8 @@ export default function App() {
                     {snappedLandingZone.code} — {snappedLandingZone.name}
                   </div>
                   <div className="text-[11px] font-mono text-[var(--radar-green)] font-bold">
-                    {snappedLandingZone.landingFeeNote} · {snappedLandingZone.surface}
+                    {snappedLandingZone.landingFeeNote} · {snappedLandingZone.surface} (
+                    {snappedLandingZone.runwayLengthFt} ft)
                   </div>
                 </div>
               ) : (
@@ -1031,44 +1526,103 @@ export default function App() {
             <div className="split-flap px-2.5 py-2 flex items-center justify-between text-xs">
               <div>
                 <div className="opacity-70 text-[10px]">EFFICIENT ROUTE</div>
-                <div className="font-bold text-base">{route.totalMiles} MI</div>
+                <div className="font-bold text-base">{plannedRoute.totalMiles} MI</div>
               </div>
               <div className="text-right">
                 <div className="opacity-70 text-[10px]">EST FLIGHT TIME</div>
-                <div className="font-bold text-base">{route.estimatedHours} HRS</div>
+                <div className="font-bold text-base">{plannedRoute.estimatedHours} HRS</div>
               </div>
             </div>
 
-            {route.avoidedHazards.length > 0 && (
+            {plannedRoute.avoidedHazards.length > 0 && (
               <div className="text-[11px] font-mono bg-[var(--bg-chassis)] p-2 rounded border border-[var(--border-bezel)]">
-                <strong>ROUTED AROUND FORBIDDEN AREAS:</strong> {route.avoidedHazards.join(', ')}
+                <strong>ROUTED CLEAR OF:</strong> {plannedRoute.avoidedHazards.join(', ')}
               </div>
             )}
 
+            {/* Fuel Pit Stops (Auto + Pilot-Added Optional Stops) */}
             <div className="space-y-1.5">
-              <div className="font-display text-[11px] font-bold tracking-widest uppercase opacity-80">
-                AUTO-PLOTTED FUEL PIT STOPS ({route.selectedPitStops.length})
+              <div className="font-display text-[11px] font-bold tracking-widest uppercase opacity-80 flex items-center gap-1">
+                <Fuel className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                FUEL PIT STOPS ({plannedRoute.selectedPitStops.length})
               </div>
-              {route.selectedPitStops.length === 0 ? (
+
+              {/* Quick Manual Pitstop Adder */}
+              <div className="flex items-center gap-1">
+                <select
+                  value={pitStopSelectCode}
+                  onChange={(e) => setPitStopSelectCode(e.target.value)}
+                  className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] text-[11px] font-mono"
+                >
+                  <option value="">+ Add optional pitstop...</option>
+                  {availablePitStopOptions.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.code} — {s.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!pitStopSelectCode}
+                  onClick={() => {
+                    const found = STARTER_PIT_STOPS.find((s) => s.code === pitStopSelectCode);
+                    if (found) {
+                      handleToggleManualPitStop(found);
+                      setPitStopSelectCode('');
+                    }
+                  }}
+                  className="px-2 py-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-[10px] font-bold uppercase cursor-pointer disabled:opacity-40 flex items-center gap-1"
+                >
+                  <PlusCircle className="w-3 h-3" />
+                  ADD
+                </button>
+              </div>
+
+              {plannedRoute.selectedPitStops.length === 0 ? (
                 <div className="text-xs opacity-80">
-                  Non-stop leg inside safe fuel range. Tap farther on the map to auto-slice free
-                  fuel stops.
+                  Non-stop leg inside safe fuel range. Add an optional pitstop above or tap any
+                  airport badge on the map.
                 </div>
               ) : (
-                route.selectedPitStops.map((stop) => (
+                plannedRoute.selectedPitStops.map((stop) => (
                   <div
                     key={stop.code}
                     className="p-2 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] text-xs space-y-0.5"
                   >
-                    <div className="flex items-center justify-between font-bold">
-                      <span className="flex items-center gap-1">
-                        <MapPin className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
-                        {stop.code} — {stop.name}
+                    <div className="flex items-center justify-between gap-1 font-bold">
+                      <span className="flex items-center gap-1 min-w-0 truncate">
+                        <MapPin className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                        <span className="truncate">
+                          {stop.code} — {stop.name}
+                        </span>
                       </span>
-                      <span className="font-mono text-[11px]">{stop.legMiles} MI</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="font-mono text-[11px]">{stop.legMiles} MI</span>
+                        {stop.isManualPitStop && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleManualPitStop(stop)}
+                            title="Remove manual pitstop"
+                            className="p-0.5 rounded hover:bg-black/15 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[10px] font-mono font-bold text-[var(--radar-green)]">
-                      {stop.landingFeeNote}
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
+                      <span className="font-bold text-[var(--radar-green)]">
+                        {stop.landingFeeNote}
+                      </span>
+                      <span
+                        className={`px-1 rounded font-bold ${
+                          stop.isManualPitStop
+                            ? 'bg-[var(--tower-teal)] text-white'
+                            : 'bg-black/15'
+                        }`}
+                      >
+                        {stop.isManualPitStop ? 'MANUAL' : 'AUTO'}
+                      </span>
                     </div>
                     <div className="text-[11px] opacity-80">{stop.notes}</div>
                     {stop.clearanceWarning && (
@@ -1084,7 +1638,9 @@ export default function App() {
             {divertTarget && (
               <div className="p-2 rounded bg-[var(--aviation-red)] text-white text-xs font-bold flex items-center gap-2">
                 <Radio className="w-4 h-4 shrink-0" />
-                <span>DIVERT ACTIVE — GUARD 121.5 MHz</span>
+                <span>
+                  DIVERT ACTIVE → {divertTargetStop?.code ?? 'NEAREST LZ'} (121.5 GUARD)
+                </span>
               </div>
             )}
           </aside>

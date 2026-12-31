@@ -16,6 +16,96 @@ export interface AircraftProfile {
   reserveMinutes: number;
   has3miStrobe: boolean;
   maxSafeWindKts: number;
+  headingConeVisibility: number; // 0 - 100 forward visibility cone intensity
+}
+
+export interface FuelCalibrationEntry {
+  factor: number; // Rolling multiplier on calculated GPH (clamped 0.75 - 1.35)
+  flightsLogged: number;
+  lastUpdatedIso: string;
+}
+
+export type FuelCalibrationStore = Record<string, FuelCalibrationEntry>;
+
+const FUEL_CAL_STORAGE_KEY = 'flapmaps_fuel_cal_v1';
+
+export function loadFuelCalibrationStore(): FuelCalibrationStore {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(FUEL_CAL_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as FuelCalibrationStore;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveFuelCalibrationStore(store: FuelCalibrationStore): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FUEL_CAL_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function getAircraftFuelCalibration(
+  store: FuelCalibrationStore,
+  aircraftId: string
+): FuelCalibrationEntry {
+  const existing = store[aircraftId];
+  if (existing && Number.isFinite(existing.factor)) {
+    return existing;
+  }
+  return {
+    factor: 1.0,
+    flightsLogged: 0,
+    lastUpdatedIso: '',
+  };
+}
+
+/**
+ * Blend actual post-flight burn against predicted burn using a 75%/25% rolling average
+ * so the fuel meter sharpens across multiple flights without overreacting to a single outlier.
+ */
+export function recordFlightFuelCalibration(
+  store: FuelCalibrationStore,
+  aircraftId: string,
+  expectedBurnGal: number,
+  actualBurnGal: number
+): { store: FuelCalibrationStore; entry: FuelCalibrationEntry } {
+  const prev = getAircraftFuelCalibration(store, aircraftId);
+  if (expectedBurnGal <= 0.05 || actualBurnGal <= 0.01) {
+    return { store, entry: prev };
+  }
+  const observedRatio = Math.max(0.65, Math.min(1.5, actualBurnGal / expectedBurnGal));
+  const weightNew = prev.flightsLogged === 0 ? 0.5 : 0.25;
+  const blended = prev.factor * (1 - weightNew) + prev.factor * observedRatio * weightNew;
+  const clamped = Number(Math.max(0.75, Math.min(1.35, blended)).toFixed(3));
+
+  const entry: FuelCalibrationEntry = {
+    factor: clamped,
+    flightsLogged: prev.flightsLogged + 1,
+    lastUpdatedIso: new Date().toISOString(),
+  };
+
+  const nextStore: FuelCalibrationStore = {
+    ...store,
+    [aircraftId]: entry,
+  };
+  saveFuelCalibrationStore(nextStore);
+  return { store: nextStore, entry };
+}
+
+export function resetAircraftFuelCalibration(
+  store: FuelCalibrationStore,
+  aircraftId: string
+): FuelCalibrationStore {
+  const nextStore = { ...store };
+  delete nextStore[aircraftId];
+  saveFuelCalibrationStore(nextStore);
+  return nextStore;
 }
 
 export interface WeatherConditions {
@@ -38,13 +128,17 @@ export interface FuelAndRangeResult {
   totalRangeMiles: number;
   liveMpg: number;
   adjustedGph: number;
+  calibrationFactor: number;
+  flightsLogged: number;
   isLowFuel: boolean;
+  isCriticalFuel: boolean;
 }
 
 export interface MountainWindHazard {
   level: 'NONE' | 'CAUTION' | 'SEVERE_ROTOR';
   crossRidgeKts: number;
   spokenAlert: string | null;
+  emergencyDirections: string | null;
 }
 
 export interface DaylightStatus {
@@ -82,6 +176,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     reserveMinutes: 20,
     has3miStrobe: true,
     maxSafeWindKts: 12,
+    headingConeVisibility: 75,
   },
   {
     id: 'paramotor-ppg',
@@ -98,6 +193,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     reserveMinutes: 20,
     has3miStrobe: false,
     maxSafeWindKts: 10,
+    headingConeVisibility: 75,
   },
   {
     id: 'light-heli',
@@ -114,6 +210,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     reserveMinutes: 30,
     has3miStrobe: true,
     maxSafeWindKts: 22,
+    headingConeVisibility: 75,
   },
   {
     id: 'trike-ws',
@@ -130,6 +227,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     reserveMinutes: 25,
     has3miStrobe: true,
     maxSafeWindKts: 15,
+    headingConeVisibility: 75,
   },
   {
     id: 'bush-lsa',
@@ -146,6 +244,7 @@ export const STARTER_AIRCRAFT: AircraftProfile[] = [
     reserveMinutes: 30,
     has3miStrobe: true,
     maxSafeWindKts: 20,
+    headingConeVisibility: 75,
   },
 ];
 
@@ -167,13 +266,21 @@ export function calculateGlideRadiusMiles(altitudeAglFt: number, glideRatio: num
 export function calculateFuelAndRange(
   aircraft: AircraftProfile,
   groundSpeedMph: number,
-  fuelRemainingGal: number
+  fuelRemainingGal: number,
+  calibration?: FuelCalibrationEntry
 ): FuelAndRangeResult {
+  const calFactor = calibration?.factor ?? 1.0;
+  const flightsLogged = calibration?.flightsLogged ?? 0;
   const spanFactor = Math.max(0.85, Math.min(1.15, 28 / Math.max(16, aircraft.wingspanFt)));
-  const adjustedGph = Number((aircraft.burnRateGph * (0.85 + 0.15 * spanFactor)).toFixed(2));
+  const adjustedGph = Number(
+    (aircraft.burnRateGph * (0.85 + 0.15 * spanFactor) * calFactor).toFixed(2)
+  );
   const reserveFuelGal = Number(((aircraft.reserveMinutes / 60) * adjustedGph).toFixed(2));
   const totalCapacityGal = Math.max(0.5, aircraft.mainTankGal + aircraft.auxTankGal);
-  const fuelPercent = Math.max(0, Math.min(100, Math.round((fuelRemainingGal / totalCapacityGal) * 100)));
+  const fuelPercent = Math.max(
+    0,
+    Math.min(100, Math.round((fuelRemainingGal / totalCapacityGal) * 100))
+  );
   const usableFuelGal = Math.max(0, Number((fuelRemainingGal - reserveFuelGal).toFixed(2)));
   const enduranceHours = adjustedGph > 0 ? Number((usableFuelGal / adjustedGph).toFixed(2)) : 0;
   const effectiveSpeedMph = Math.max(15, groundSpeedMph);
@@ -181,7 +288,8 @@ export function calculateFuelAndRange(
   const totalRangeMiles =
     adjustedGph > 0 ? Number(((fuelRemainingGal / adjustedGph) * effectiveSpeedMph).toFixed(1)) : 0;
   const liveMpg = adjustedGph > 0 ? Number((effectiveSpeedMph / adjustedGph).toFixed(1)) : 0;
-  const isLowFuel = fuelRemainingGal <= reserveFuelGal * 1.35;
+  const isLowFuel = fuelPercent <= 20 || fuelRemainingGal <= reserveFuelGal * 1.35;
+  const isCriticalFuel = fuelPercent <= 10;
 
   return {
     usableFuelGal,
@@ -193,7 +301,10 @@ export function calculateFuelAndRange(
     totalRangeMiles,
     liveMpg,
     adjustedGph,
+    calibrationFactor: calFactor,
+    flightsLogged,
     isLowFuel,
+    isCriticalFuel,
   };
 }
 
@@ -215,7 +326,9 @@ export function assessMountainWindHazard(
       level: 'SEVERE_ROTOR',
       crossRidgeKts,
       spokenAlert:
-        'Severe mountain rotor risk detected. Expect strong leeward downdrafts — avoid ridge lee side or cross at 45 degrees with 1,500+ ft clearance.',
+        'Severe mountain rotor risk detected. Expect strong leeward downdrafts.',
+      emergencyDirections:
+        'Stay off the downwind (lee) side of the ridge. Climb early to 1,500+ ft above the peak, cross at a 45-degree angle for a quick escape turn, or divert to a valley field.',
     };
   }
 
@@ -224,7 +337,9 @@ export function assessMountainWindHazard(
       level: 'CAUTION',
       crossRidgeKts,
       spokenAlert:
-        'Mountain wind detected. Expect strong windward updrafts and leeward sink — cross ridges at 45 degrees with 1,000+ ft clearance.',
+        'Mountain wind detected. Expect strong windward updrafts and leeward sink.',
+      emergencyDirections:
+        'Climb before reaching the ridge (1,000+ ft clearance), approach at a 45-degree angle so you can turn back toward lower terrain if you hit sink, and keep maneuvering speed.',
     };
   }
 
@@ -232,6 +347,7 @@ export function assessMountainWindHazard(
     level: 'NONE',
     crossRidgeKts,
     spokenAlert: null,
+    emergencyDirections: null,
   };
 }
 

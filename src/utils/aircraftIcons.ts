@@ -32,7 +32,8 @@ export function getAircraftSvg(
   type: AircraftIconType,
   accentColor = '#f5b700',
   size = 56,
-  showHeadingBeam = true
+  showHeadingBeam = true,
+  coneVisibility = 75
 ): string {
   const shapes: Record<AircraftIconType, string> = {
     ultralight: `
@@ -104,12 +105,38 @@ export function getAircraftSvg(
     `,
   };
 
-  const headingBeam = showHeadingBeam
-    ? `
-      <path d="M 32 26 L 21 -22 L 43 -22 Z" fill="${accentColor}" opacity="0.18"/>
-      <line x1="32" y1="6" x2="32" y2="-28" stroke="${accentColor}" stroke-width="2.2" stroke-dasharray="4 4" opacity="0.9"/>
+  const ratio = Math.max(0, Math.min(1, coneVisibility / 100));
+  const tipY = -28 - Math.round(ratio * 50); // reaches -28 to -78 ahead of nose
+  const halfW = 15 + Math.round(ratio * 17); // 15 to 32 cone half-width
+  const gradId = `cone-${type}-${accentColor.replace('#', '')}-${Math.round(coneVisibility)}`;
+
+  const headingBeam =
+    showHeadingBeam && ratio > 0.01
+      ? `
+      <defs>
+        <linearGradient id="${gradId}" x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0%" stop-color="${accentColor}" stop-opacity="${(0.68 * ratio).toFixed(2)}"/>
+          <stop offset="70%" stop-color="${accentColor}" stop-opacity="${(0.3 * ratio).toFixed(2)}"/>
+          <stop offset="100%" stop-color="${accentColor}" stop-opacity="${(0.08 * ratio).toFixed(2)}"/>
+        </linearGradient>
+      </defs>
+      <path d="M 32 24 L ${32 - halfW} ${tipY} Q 32 ${tipY - 7} ${32 + halfW} ${tipY} Z"
+            fill="url(#${gradId})"
+            stroke="${accentColor}"
+            stroke-opacity="${Math.min(1, 0.35 + 0.65 * ratio).toFixed(2)}"
+            stroke-width="2"
+            stroke-linejoin="round"/>
+      <line x1="32" y1="6" x2="32" y2="${tipY - 8}"
+            stroke="#0f172a" stroke-width="4.2" stroke-dasharray="6 4"
+            opacity="${(0.5 * ratio).toFixed(2)}"/>
+      <line x1="32" y1="6" x2="32" y2="${tipY - 8}"
+            stroke="#ffffff" stroke-width="2.4" stroke-dasharray="6 4"
+            opacity="${(0.85 * ratio).toFixed(2)}"/>
+      <line x1="32" y1="6" x2="32" y2="${tipY - 8}"
+            stroke="${accentColor}" stroke-width="1.6" stroke-dasharray="6 4"
+            opacity="${Math.min(1, 0.4 + 0.6 * ratio).toFixed(2)}"/>
     `
-    : '';
+      : '';
 
   return `
     <svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64"

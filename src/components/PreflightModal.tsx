@@ -22,6 +22,7 @@ interface PreflightModalProps {
   position: [number, number];
   routeMiles: number;
   safeRangeMiles: number;
+  pitStopCount: number;
   onUpdateWeather: (updated: WeatherConditions) => void;
   onLaunchTravelMode: (startSim: boolean) => void;
   onClose: () => void;
@@ -33,6 +34,7 @@ export function PreflightModal({
   position,
   routeMiles,
   safeRangeMiles,
+  pitStopCount,
   onUpdateWeather,
   onLaunchTravelMode,
   onClose,
@@ -79,7 +81,7 @@ export function PreflightModal({
               PREFLIGHT RISK CHECK
             </div>
             <div className="text-xs opacity-75">
-              Review conditions below, then press the green GO button to launch Travel Mode.
+              Review conditions below, then launch Travel Mode (map auto-zooms to your aircraft).
             </div>
           </div>
           <button
@@ -223,7 +225,8 @@ export function PreflightModal({
             />
             <span>
               <strong>Fuel &amp; Reserve Ready:</strong> Trip is <strong>{routeMiles} MI</strong>{' '}
-              vs. <strong>{safeRangeMiles} MI</strong> safe range ({profile.reserveMinutes} min
+              ({pitStopCount} pitstop{pitStopCount === 1 ? '' : 's'}) vs.{' '}
+              <strong>{safeRangeMiles} MI</strong> safe range ({profile.reserveMinutes} min
               reserve).
             </span>
           </label>
@@ -256,7 +259,7 @@ export function PreflightModal({
             >
               <span>GO — START TRAVEL MODE</span>
               <span className="font-mono text-[10px] font-normal opacity-90 normal-case">
-                Locks map follow-cam &amp; live GPS telemetry
+                Auto-zooms to aircraft &amp; live GPS telemetry
               </span>
             </button>
 
@@ -267,10 +270,10 @@ export function PreflightModal({
             >
               <span className="flex items-center gap-1.5">
                 <Play className="w-4 h-4 fill-current" />
-                GO + TEST SIMULATOR
+                GO + TEST FLIGHT SIM
               </span>
               <span className="font-mono text-[10px] font-normal opacity-85 normal-case">
-                Fly route on PC to test map &amp; alerts
+                Local simulation only — no signals transmitted
               </span>
             </button>
           </div>

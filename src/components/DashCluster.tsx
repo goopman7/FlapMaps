@@ -12,6 +12,7 @@ import {
   Plane,
   Play,
   Radio,
+  ShieldAlert,
   ShieldCheck,
   Square,
   Sun,
@@ -23,6 +24,7 @@ import {
 import {
   degreesToCardinal,
   formatDurationCompact,
+  type AircraftProfile,
   type DaylightStatus,
   type WindComponents,
 } from '../lib/flightPhysics';
@@ -42,7 +44,10 @@ export interface TelemetryState {
   windComponents: WindComponents;
   fuelRemainingGal: number;
   fuelPercent: number;
+  fuelCalibrationFactor: number;
+  fuelFlightsLogged: number;
   isLowFuel: boolean;
+  isCriticalFuel: boolean;
   safeRangeMiles: number;
   liveMpg: number;
   daylight: DaylightStatus;
@@ -56,11 +61,13 @@ export interface TelemetryState {
     level: 'CAUTION' | 'DANGER';
     kind: 'MOUNTAIN_ROTOR' | 'DAYLIGHT' | 'FUEL';
     message: string;
+    emergencyDirections?: string | null;
   } | null;
 }
 
 interface DashClusterProps {
   aircraftName: string;
+  aircraftCategory: AircraftProfile['category'];
   flightMode: FlightMode;
   isSimulating: boolean;
   telemetry: TelemetryState;
@@ -70,12 +77,18 @@ interface DashClusterProps {
   beginnerEasyLabels: boolean;
   showGlideRing: boolean;
   autoSnapLanding: boolean;
+  autoDivertLowFuel: boolean;
+  avoidControlledAirspace: boolean;
+  emergencyDirectionsEnabled: boolean;
   audioAlertsEnabled: boolean;
   onToggleTheme: () => void;
   onTogglePro: () => void;
   onToggleBeginnerLabels: () => void;
   onToggleGlideRing: () => void;
   onToggleAutoSnapLanding: () => void;
+  onToggleAutoDivertLowFuel: () => void;
+  onToggleAvoidControlledAirspace: () => void;
+  onToggleEmergencyDirections: () => void;
   onToggleAudioAlerts: () => void;
   onWindowModeChange: (mode: WindowMode) => void;
   onOpenHangar: () => void;
@@ -89,6 +102,7 @@ interface DashClusterProps {
 
 export function DashCluster({
   aircraftName,
+  aircraftCategory,
   flightMode,
   isSimulating,
   telemetry,
@@ -98,12 +112,18 @@ export function DashCluster({
   beginnerEasyLabels,
   showGlideRing,
   autoSnapLanding,
+  autoDivertLowFuel,
+  avoidControlledAirspace,
+  emergencyDirectionsEnabled,
   audioAlertsEnabled,
   onToggleTheme,
   onTogglePro,
   onToggleBeginnerLabels,
   onToggleGlideRing,
   onToggleAutoSnapLanding,
+  onToggleAutoDivertLowFuel,
+  onToggleAvoidControlledAirspace,
+  onToggleEmergencyDirections,
   onToggleAudioAlerts,
   onWindowModeChange,
   onOpenHangar,
@@ -116,6 +136,8 @@ export function DashCluster({
 }: DashClusterProps) {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [alertExpanded, setAlertExpanded] = useState(false);
+
+  const isPart103Class = aircraftCategory === 'part103' || aircraftCategory === 'paramotor';
 
   const daylightColor =
     telemetry.daylight.severity === 'danger' || telemetry.etaPastSunset
@@ -172,7 +194,7 @@ export function DashCluster({
           onClick={onEmergencyDivert}
           className="w-full py-1 rounded bg-[var(--aviation-red)] text-white font-display text-xs font-bold uppercase cursor-pointer"
         >
-          1-TAP DIVERT
+          DIVERT / EMERGENCY
         </button>
       </div>
     );
@@ -190,7 +212,7 @@ export function DashCluster({
           {/* Aircraft Hangar Trigger */}
           <button
             onClick={onOpenHangar}
-            title="Pick your aircraft class, map icon, color, fuel tank, and wingspan"
+            title="Pick your aircraft class, map icon, forward cone visibility, fuel tank, and wingspan"
             className="flex items-center gap-1.5 px-2.5 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[var(--runway-yellow)]/25 text-xs font-display font-bold uppercase tracking-wide cursor-pointer max-w-[175px] sm:max-w-[230px]"
           >
             <Plane className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
@@ -210,7 +232,7 @@ export function DashCluster({
             <div className="flex items-center gap-1.5">
               <span className="flex items-center gap-1.5 px-2.5 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--radar-green)] text-white font-display text-xs font-bold uppercase tracking-wider">
                 <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
-                {isSimulating ? 'TRAVEL · SIM' : 'TRAVEL MODE'}
+                {isSimulating ? 'TEST FLIGHT SIM' : 'TRAVEL MODE'}
               </span>
               <button
                 onClick={onEndTrip}
@@ -260,7 +282,7 @@ export function DashCluster({
 
           <button
             onClick={onToggleSimulate}
-            title="Test moving map, follow-cam, and airspace alerts on PC"
+            title="Test moving map, follow-cam, and airspace alerts locally on PC (no signals sent)"
             className={`flex items-center gap-1 px-2.5 py-1 rounded border-2 border-[var(--border-bezel)] font-display text-xs font-bold uppercase cursor-pointer ${
               isSimulating
                 ? 'bg-[var(--runway-yellow)] text-[#111317]'
@@ -291,7 +313,7 @@ export function DashCluster({
             </button>
 
             {toolsOpen && (
-              <div className="absolute right-0 mt-1.5 w-68 enamel-plate rounded-xl p-2.5 space-y-1.5 z-50 shadow-2xl">
+              <div className="absolute right-0 mt-1.5 w-72 enamel-plate rounded-xl p-2.5 space-y-1.5 z-50 shadow-2xl max-h-[80vh] overflow-y-auto">
                 <div className="text-[10px] font-display font-bold uppercase opacity-70 tracking-wider">
                   ROUTING &amp; SAFETY
                 </div>
@@ -302,7 +324,7 @@ export function DashCluster({
                 >
                   <span className="flex items-center gap-1.5">
                     <MapPin className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
-                    Auto-Snap Free Landing
+                    Auto-Snap Craft LZ
                   </span>
                   <span
                     className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
@@ -312,6 +334,73 @@ export function DashCluster({
                     }`}
                   >
                     {autoSnapLanding ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={onToggleAutoDivertLowFuel}
+                  title="Automatically direct route to the closest craft-compatible landing spot at 20% fuel"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Fuel className="w-3.5 h-3.5 text-[var(--aviation-red)] shrink-0" />
+                    20% Fuel Auto-Divert
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      autoDivertLowFuel
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {autoDivertLowFuel ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    if (!isPart103Class) onToggleAvoidControlledAirspace();
+                  }}
+                  title={
+                    isPart103Class
+                      ? 'Always ON for Part 103 Ultralights & Paramotors'
+                      : 'Route around Class C & D controlled airspace automatically'
+                  }
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold text-left ${
+                    isPart103Class ? 'opacity-80 cursor-not-allowed' : 'cursor-pointer'
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#2563eb] shrink-0" />
+                    Avoid Controlled (B/C/D)
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      isPart103Class || avoidControlledAirspace
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {isPart103Class ? 'LOCKED' : avoidControlledAirspace ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={onToggleEmergencyDirections}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <ShieldAlert className="w-3.5 h-3.5 text-[var(--aviation-red)] shrink-0" />
+                    Emergency Directions
+                  </span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                      emergencyDirectionsEnabled
+                        ? 'bg-[var(--radar-green)] text-white'
+                        : 'bg-black/15 text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {emergencyDirectionsEnabled ? 'ON' : 'OFF'}
                   </span>
                 </button>
 
@@ -454,19 +543,26 @@ export function DashCluster({
       {/* Expandable Alert Advisory */}
       {alertExpanded && telemetry.activeAlert && (
         <div
-          className={`px-3 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] text-xs font-mono flex items-center justify-between gap-2 ${
+          className={`px-3 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] text-xs font-mono space-y-1 ${
             telemetry.activeAlert.level === 'DANGER'
               ? 'bg-[var(--aviation-red)] text-white'
               : 'bg-[#1a1e24] text-[var(--runway-yellow)]'
           }`}
         >
-          <span>{telemetry.activeAlert.message}</span>
-          <button
-            onClick={() => setAlertExpanded(false)}
-            className="underline text-[11px] font-bold shrink-0 cursor-pointer"
-          >
-            DISMISS
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <span>{telemetry.activeAlert.message}</span>
+            <button
+              onClick={() => setAlertExpanded(false)}
+              className="underline text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              DISMISS
+            </button>
+          </div>
+          {emergencyDirectionsEnabled && telemetry.activeAlert.emergencyDirections && (
+            <div className="text-[11px] bg-black/25 rounded px-2 py-1">
+              <strong>HOW TO HANDLE:</strong> {telemetry.activeAlert.emergencyDirections}
+            </div>
+          )}
         </div>
       )}
 
@@ -520,7 +616,7 @@ export function DashCluster({
           </div>
           <div className="text-[10px] opacity-75 truncate">
             {flightMode === 'travel'
-              ? `NEAREST FIELD: ${telemetry.nextPitStopCode} (${telemetry.nextPitStopDistMi} MI)`
+              ? `NEAREST SAFE LZ: ${telemetry.nextPitStopCode} (${telemetry.nextPitStopDistMi} MI)`
               : `CRUISE ${telemetry.groundSpeedMph} MPH · HDG ${headingCardinal} ${telemetry.headingDeg}°`}
           </div>
         </div>
@@ -561,7 +657,10 @@ export function DashCluster({
         <div className="split-flap px-2.5 py-1.5 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[10px] opacity-75">
             <span>{beginnerEasyLabels ? 'SAFE RANGE / FUEL' : 'FUEL / SAFE RANGE'}</span>
-            <span>{telemetry.liveMpg} MPG</span>
+            <span>
+              {telemetry.liveMpg} MPG
+              {telemetry.fuelFlightsLogged > 0 ? ` · CAL ${telemetry.fuelCalibrationFactor.toFixed(2)}x` : ''}
+            </span>
           </div>
           <div className="flex items-baseline justify-between">
             <span
@@ -585,8 +684,20 @@ export function DashCluster({
                 style={{ width: `${telemetry.fuelPercent}%` }}
               />
             </div>
-            <span className="text-[9px] font-bold opacity-85">
-              {telemetry.isLowFuel ? 'LOW' : `${telemetry.fuelPercent}%`}
+            <span
+              className={`text-[9px] font-bold ${
+                telemetry.isCriticalFuel
+                  ? 'text-[#ff5c5c] animate-pulse'
+                  : telemetry.isLowFuel
+                  ? 'text-[#ff5c5c]'
+                  : 'opacity-85'
+              }`}
+            >
+              {telemetry.isCriticalFuel
+                ? `CRIT ${telemetry.fuelPercent}%`
+                : telemetry.isLowFuel
+                ? `LOW ${telemetry.fuelPercent}%`
+                : `${telemetry.fuelPercent}%`}
             </span>
           </div>
         </div>
