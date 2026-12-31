@@ -23,11 +23,32 @@ export interface FuelCalibrationEntry {
   factor: number; // Rolling multiplier on calculated GPH (clamped 0.75 - 1.35)
   flightsLogged: number;
   lastUpdatedIso: string;
+  learnedCruiseKts?: number; // Rolling observed real-world cruise speed (KT)
+  speedFlightsLogged?: number;
+  observedAvgMpg?: number;
+  totalLoggedMiles?: number;
 }
 
 export type FuelCalibrationStore = Record<string, FuelCalibrationEntry>;
 
+export interface AircraftLearningSummary {
+  stage: 'BASELINE' | 'CALIBRATING' | 'DIALED_IN';
+  badge: string;
+  effectiveCruiseKts: number;
+  effectiveGph: number;
+  flightsLogged: number;
+  speedFlightsLogged: number;
+  totalLoggedMiles: number;
+  observedAvgMpg: number | null;
+  headline: string;
+}
+
 const FUEL_CAL_STORAGE_KEY = 'flapmaps_fuel_cal_v1';
+const SAVED_AIRCRAFT_STORAGE_KEY = 'flapmaps_saved_aircraft_v1';
+const FLEET_STORAGE_KEY = 'flapmaps_fleet_v2';
+const ACTIVE_AIRCRAFT_ID_KEY = 'flapmaps_active_aircraft_id_v1';
+
+export type SavedAircraftStore = Record<string, AircraftProfile>;
 
 export function loadFuelCalibrationStore(): FuelCalibrationStore {
   if (typeof window === 'undefined') return {};
@@ -62,32 +83,149 @@ export function getAircraftFuelCalibration(
     factor: 1.0,
     flightsLogged: 0,
     lastUpdatedIso: '',
+    speedFlightsLogged: 0,
+    totalLoggedMiles: 0,
+  };
+}
+
+export function getEffectiveCruiseKts(
+  aircraft: AircraftProfile,
+  calibration?: FuelCalibrationEntry
+): number {
+  if (
+    calibration?.learnedCruiseKts &&
+    Number.isFinite(calibration.learnedCruiseKts) &&
+    (calibration.speedFlightsLogged ?? 0) > 0
+  ) {
+    return Math.round(calibration.learnedCruiseKts);
+  }
+  return aircraft.cruiseSpeedKts;
+}
+
+export function getAircraftLearningSummary(
+  aircraft: AircraftProfile,
+  calibration?: FuelCalibrationEntry
+): AircraftLearningSummary {
+  const cal = calibration ?? {
+    factor: 1.0,
+    flightsLogged: 0,
+    lastUpdatedIso: '',
+    speedFlightsLogged: 0,
+    totalLoggedMiles: 0,
+  };
+  const fuelFlights = cal.flightsLogged ?? 0;
+  const speedFlights = cal.speedFlightsLogged ?? 0;
+  const totalFlights = Math.max(fuelFlights, speedFlights);
+  const totalLoggedMiles = Number((cal.totalLoggedMiles ?? 0).toFixed(1));
+  const effectiveCruiseKts = getEffectiveCruiseKts(aircraft, cal);
+  const spanFactor = Math.max(0.85, Math.min(1.15, 28 / Math.max(16, aircraft.wingspanFt)));
+  const effectiveGph = Number(
+    (aircraft.burnRateGph * (0.85 + 0.15 * spanFactor) * cal.factor).toFixed(2)
+  );
+  const observedAvgMpg =
+    cal.observedAvgMpg && Number.isFinite(cal.observedAvgMpg) ? Number(cal.observedAvgMpg.toFixed(1)) : null;
+
+  if (totalFlights === 0) {
+    return {
+      stage: 'BASELINE',
+      badge: 'SPEC BASELINE',
+      effectiveCruiseKts,
+      effectiveGph,
+      flightsLogged: fuelFlights,
+      speedFlightsLogged: speedFlights,
+      totalLoggedMiles,
+      observedAvgMpg,
+      headline: 'Using book specs — log flights & fuel to sharpen speed, GPH, and safe range.',
+    };
+  }
+
+  const stage: AircraftLearningSummary['stage'] = totalFlights >= 3 ? 'DIALED_IN' : 'CALIBRATING';
+  const badge = stage === 'DIALED_IN' ? `DIALED IN · ${totalFlights} FLTS` : `LEARNING · ${totalFlights} FLT${totalFlights === 1 ? '' : 'S'}`;
+  const speedDiff = effectiveCruiseKts - aircraft.cruiseSpeedKts;
+  const speedPart =
+    speedFlights > 0
+      ? `~${effectiveCruiseKts} KT cruise (${speedDiff >= 0 ? '+' : ''}${speedDiff} vs spec)`
+      : `${effectiveCruiseKts} KT spec cruise`;
+  const fuelPart =
+    fuelFlights > 0
+      ? `${effectiveGph} GPH (${cal.factor.toFixed(2)}x)`
+      : `${effectiveGph} GPH baseline`;
+
+  return {
+    stage,
+    badge,
+    effectiveCruiseKts,
+    effectiveGph,
+    flightsLogged: fuelFlights,
+    speedFlightsLogged: speedFlights,
+    totalLoggedMiles,
+    observedAvgMpg,
+    headline: `Learned over ${totalFlights} flight${totalFlights === 1 ? '' : 's'}: ${speedPart} · ${fuelPart}${observedAvgMpg ? ` · ${observedAvgMpg} MPG real` : ''}.`,
   };
 }
 
 /**
- * Blend actual post-flight burn against predicted burn using a 75%/25% rolling average
- * so the fuel meter sharpens across multiple flights without overreacting to a single outlier.
+ * Blend actual post-flight burn AND observed real-world cruise speed into the aircraft's
+ * personal performance curve so safe range, GPH, and ETA evolve automatically over time.
  */
 export function recordFlightFuelCalibration(
   store: FuelCalibrationStore,
   aircraftId: string,
   expectedBurnGal: number,
-  actualBurnGal: number
+  actualBurnGal: number,
+  opts?: {
+    distanceMiles?: number;
+    durationMinutes?: number;
+    specCruiseKts?: number;
+  }
 ): { store: FuelCalibrationStore; entry: FuelCalibrationEntry } {
   const prev = getAircraftFuelCalibration(store, aircraftId);
-  if (expectedBurnGal <= 0.05 || actualBurnGal <= 0.01) {
-    return { store, entry: prev };
+  let nextFactor = prev.factor;
+  let nextFuelFlights = prev.flightsLogged;
+
+  if (expectedBurnGal > 0.05 && actualBurnGal > 0.01) {
+    const observedRatio = Math.max(0.65, Math.min(1.5, actualBurnGal / expectedBurnGal));
+    const weightNew = prev.flightsLogged === 0 ? 0.5 : 0.25;
+    const blended = prev.factor * (1 - weightNew) + prev.factor * observedRatio * weightNew;
+    nextFactor = Number(Math.max(0.75, Math.min(1.35, blended)).toFixed(3));
+    nextFuelFlights = prev.flightsLogged + 1;
   }
-  const observedRatio = Math.max(0.65, Math.min(1.5, actualBurnGal / expectedBurnGal));
-  const weightNew = prev.flightsLogged === 0 ? 0.5 : 0.25;
-  const blended = prev.factor * (1 - weightNew) + prev.factor * observedRatio * weightNew;
-  const clamped = Number(Math.max(0.75, Math.min(1.35, blended)).toFixed(3));
+
+  let nextCruiseKts = prev.learnedCruiseKts;
+  let nextSpeedFlights = prev.speedFlightsLogged ?? 0;
+  let nextObservedMpg = prev.observedAvgMpg;
+  const dist = opts?.distanceMiles ?? 0;
+  const durMin = opts?.durationMinutes ?? 0;
+  const specKts = opts?.specCruiseKts ?? 42;
+
+  if (dist >= 1.5 && durMin >= 4) {
+    const observedKts = (dist / (durMin / 60)) / 1.15078;
+    const minKts = Math.max(12, specKts * 0.7);
+    const maxKts = specKts * 1.3;
+    const clampedObsKts = Math.max(minKts, Math.min(maxKts, observedKts));
+    const baseKts = prev.learnedCruiseKts ?? specKts;
+    const w = nextSpeedFlights === 0 ? 0.35 : 0.22;
+    nextCruiseKts = Number((baseKts * (1 - w) + clampedObsKts * w).toFixed(1));
+    nextSpeedFlights += 1;
+  }
+
+  if (actualBurnGal > 0.02 && dist >= 0.5) {
+    const flightMpg = dist / actualBurnGal;
+    if (prev.observedAvgMpg && Number.isFinite(prev.observedAvgMpg)) {
+      nextObservedMpg = Number((prev.observedAvgMpg * 0.7 + flightMpg * 0.3).toFixed(1));
+    } else {
+      nextObservedMpg = Number(flightMpg.toFixed(1));
+    }
+  }
 
   const entry: FuelCalibrationEntry = {
-    factor: clamped,
-    flightsLogged: prev.flightsLogged + 1,
+    factor: nextFactor,
+    flightsLogged: nextFuelFlights,
     lastUpdatedIso: new Date().toISOString(),
+    learnedCruiseKts: nextCruiseKts,
+    speedFlightsLogged: nextSpeedFlights,
+    observedAvgMpg: nextObservedMpg,
+    totalLoggedMiles: Number(((prev.totalLoggedMiles ?? 0) + Math.max(0, dist)).toFixed(1)),
   };
 
   const nextStore: FuelCalibrationStore = {
@@ -98,6 +236,23 @@ export function recordFlightFuelCalibration(
   return { store: nextStore, entry };
 }
 
+/**
+ * Learn observed cruise speed & mileage even when a pilot skips entering tank fuel.
+ */
+export function recordFlightSpeedOnly(
+  store: FuelCalibrationStore,
+  aircraftId: string,
+  distanceMiles: number,
+  durationMinutes: number,
+  specCruiseKts: number
+): { store: FuelCalibrationStore; entry: FuelCalibrationEntry } {
+  return recordFlightFuelCalibration(store, aircraftId, 0, 0, {
+    distanceMiles,
+    durationMinutes,
+    specCruiseKts,
+  });
+}
+
 export function resetAircraftFuelCalibration(
   store: FuelCalibrationStore,
   aircraftId: string
@@ -106,6 +261,124 @@ export function resetAircraftFuelCalibration(
   delete nextStore[aircraftId];
   saveFuelCalibrationStore(nextStore);
   return nextStore;
+}
+
+export function loadSavedAircraftStore(): SavedAircraftStore {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SAVED_AIRCRAFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as SavedAircraftStore;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveFleetArray(fleet: AircraftProfile[], activeId?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FLEET_STORAGE_KEY, JSON.stringify(fleet));
+    if (activeId) {
+      window.localStorage.setItem(ACTIVE_AIRCRAFT_ID_KEY, activeId);
+    }
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function setActiveAircraftId(aircraftId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ACTIVE_AIRCRAFT_ID_KEY, aircraftId);
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadFleetProfiles(starters: AircraftProfile[]): AircraftProfile[] {
+  const fallback = starters[0];
+  if (typeof window === 'undefined') return [fallback];
+  try {
+    const rawV2 = window.localStorage.getItem(FLEET_STORAGE_KEY);
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((item: AircraftProfile) => {
+          const base = starters.find((s) => s.category === item.category) ?? fallback;
+          return { ...base, ...item };
+        });
+      }
+    }
+
+    // Seamless migration from v11 map store if present
+    const v1Map = loadSavedAircraftStore();
+    const v1List = Object.values(v1Map);
+    if (v1List.length > 0) {
+      const migrated = v1List.map((item) => {
+        const base = starters.find((s) => s.id === item.id || s.category === item.category) ?? fallback;
+        return { ...base, ...item };
+      });
+      saveFleetArray(migrated);
+      return migrated;
+    }
+
+    return [fallback];
+  } catch {
+    return [fallback];
+  }
+}
+
+export function loadActiveAircraftFromFleet(fleet: AircraftProfile[]): AircraftProfile {
+  if (fleet.length === 0) return STARTER_AIRCRAFT[0];
+  if (typeof window === 'undefined') return fleet[0];
+  try {
+    const activeId = window.localStorage.getItem(ACTIVE_AIRCRAFT_ID_KEY);
+    if (activeId) {
+      const found = fleet.find((f) => f.id === activeId);
+      if (found) return found;
+    }
+    return fleet[0];
+  } catch {
+    return fleet[0];
+  }
+}
+
+export function saveFleetProfile(
+  fleet: AircraftProfile[],
+  profile: AircraftProfile
+): AircraftProfile[] {
+  const idx = fleet.findIndex((f) => f.id === profile.id);
+  const next =
+    idx >= 0
+      ? fleet.map((f, i) => (i === idx ? profile : f))
+      : [...fleet, profile];
+  saveFleetArray(next, profile.id);
+  return next;
+}
+
+export function deleteFleetProfile(
+  fleet: AircraftProfile[],
+  aircraftId: string
+): AircraftProfile[] {
+  if (fleet.length <= 1) return fleet;
+  const next = fleet.filter((f) => f.id !== aircraftId);
+  saveFleetArray(next, next[0]?.id);
+  return next;
+}
+
+export function createNewAircraftFromTemplate(
+  template: AircraftProfile,
+  existingFleet: AircraftProfile[]
+): AircraftProfile {
+  const shortBase = template.name.split('(')[0].trim();
+  const sameBaseCount = existingFleet.filter((f) => f.category === template.category).length;
+  const suffix = sameBaseCount > 0 ? ` #${sameBaseCount + 1}` : ' (Custom)';
+  return {
+    ...template,
+    id: `craft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: `${shortBase}${suffix}`,
+  };
 }
 
 export interface WeatherConditions {

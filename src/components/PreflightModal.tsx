@@ -2,7 +2,10 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Pencil,
+  Plane,
   Play,
+  PlusCircle,
   ShieldCheck,
   Wind,
   X,
@@ -12,14 +15,19 @@ import {
   checkVfrWeatherMinimums,
   computeDensityAltitudeFt,
   formatDurationCompact,
+  getAircraftFuelCalibration,
+  getAircraftLearningSummary,
   getDaylightStatus,
   type AircraftProfile,
+  type FuelCalibrationStore,
   type WeatherConditions,
 } from '../lib/flightPhysics';
 import { formatMagneticVariation, type FeedVerificationStatus } from '../lib/liveFeeds';
 
 interface PreflightModalProps {
   profile: AircraftProfile;
+  fleet: AircraftProfile[];
+  fuelCalStore: FuelCalibrationStore;
   weather: WeatherConditions;
   position: [number, number];
   routeMiles: number;
@@ -30,6 +38,9 @@ interface PreflightModalProps {
   activeTfrHits: string[];
   isHeadwindExcessive: boolean;
   windCorrectedGsMph: number;
+  onSelectAircraft: (selected: AircraftProfile) => void;
+  onEditAircraftFromPreflight: () => void;
+  onCreateAircraftFromPreflight: () => void;
   onUpdateWeather: (updated: WeatherConditions) => void;
   onLaunchTravelMode: (startSim: boolean) => void;
   onClose: () => void;
@@ -37,6 +48,8 @@ interface PreflightModalProps {
 
 export function PreflightModal({
   profile,
+  fleet,
+  fuelCalStore,
   weather,
   position,
   routeMiles,
@@ -47,16 +60,25 @@ export function PreflightModal({
   activeTfrHits,
   isHeadwindExcessive,
   windCorrectedGsMph,
+  onSelectAircraft,
+  onEditAircraftFromPreflight,
+  onCreateAircraftFromPreflight,
   onUpdateWeather,
   onLaunchTravelMode,
   onClose,
 }: PreflightModalProps) {
+  const [windSpdStr, setWindSpdStr] = useState(String(weather.windSpeedKts));
+  const [windDirStr, setWindDirStr] = useState(String(weather.windDirectionDeg));
+  const [tempStr, setTempStr] = useState(String(weather.tempC));
+  const [visStr, setVisStr] = useState(String(weather.visibilitySm));
   const [checks, setChecks] = useState({
     airspace: false,
     fuel: false,
     weather: false,
   });
 
+  const activeCal = getAircraftFuelCalibration(fuelCalStore, profile.id);
+  const learningSummary = getAircraftLearningSummary(profile, activeCal);
   const densityAlt = computeDensityAltitudeFt(weather.fieldElevationFt, weather.tempC);
   const highDaWarning = densityAlt > weather.fieldElevationFt + 1500;
   const mtnHazard = assessMountainWindHazard(
@@ -116,6 +138,76 @@ export function PreflightModal({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* STEP 0 · AIRCRAFT SELECTION (Pick from saved fleet, edit specs, or create a new craft before launching) */}
+        <div className="bg-[var(--bg-chassis)] border-2 border-[var(--border-bezel)] rounded-xl p-2.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-display text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+              <Plane className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+              AIRCRAFT FOR THIS FLIGHT
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onEditAircraftFromPreflight}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-bezel)] bg-[var(--bg-panel)] hover:bg-[var(--tower-teal)]/15 font-display text-[10px] font-bold uppercase cursor-pointer"
+              >
+                <Pencil className="w-3 h-3 text-[var(--tower-teal)]" />
+                EDIT
+              </button>
+              <button
+                type="button"
+                onClick={onCreateAircraftFromPreflight}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-[10px] font-bold uppercase cursor-pointer hover:brightness-105"
+              >
+                <PlusCircle className="w-3 h-3" />
+                + NEW CRAFT
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Select aircraft for preflight"
+              value={profile.id}
+              onChange={(e) => {
+                const chosen = fleet.find((f) => f.id === e.target.value);
+                if (chosen) {
+                  onSelectAircraft(chosen);
+                  setChecks({ airspace: false, fuel: false, weather: false });
+                }
+              }}
+              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-panel)] font-display text-xs font-bold uppercase cursor-pointer"
+            >
+              {fleet.map((craft) => (
+                <option key={craft.id} value={craft.id}>
+                  {craft.name} ({craft.cruiseSpeedKts} KT · {(craft.mainTankGal + craft.auxTankGal).toFixed(1)} GAL)
+                </option>
+              ))}
+            </select>
+
+            <span
+              className={`px-2 py-1 rounded-lg font-mono text-[10px] font-bold shrink-0 ${
+                learningSummary.stage === 'DIALED_IN'
+                  ? 'bg-[var(--radar-green)] text-white'
+                  : learningSummary.stage === 'CALIBRATING'
+                  ? 'bg-[var(--runway-yellow)] text-[#111317]'
+                  : 'bg-black/10'
+              }`}
+            >
+              {learningSummary.badge}
+            </span>
+          </div>
+
+          <div className="text-[10px] font-mono opacity-85 flex flex-wrap items-center justify-between gap-1">
+            <span>
+              Eff. Cruise: <strong>{learningSummary.effectiveCruiseKts} KT</strong> · Burn:{' '}
+              <strong>{learningSummary.effectiveGph} GPH</strong> · Tank:{' '}
+              <strong>{(profile.mainTankGal + profile.auxTankGal).toFixed(1)} GAL</strong>
+            </span>
+            {fleet.length > 1 && <span className="opacity-70">{fleet.length} saved in fleet</span>}
+          </div>
         </div>
 
         <div
@@ -194,13 +286,19 @@ export function PreflightModal({
               <Wind className="w-3 h-3" /> Wind (KT)
             </span>
             <input
-              type="number"
-              min={0}
-              max={60}
-              value={weather.windSpeedKts}
-              onChange={(e) =>
-                onUpdateWeather({ ...weather, windSpeedKts: Number(e.target.value) || 0 })
-              }
+              type="text"
+              inputMode="numeric"
+              value={windSpdStr}
+              onChange={(e) => {
+                const s = e.target.value.replace(/[^0-9]/g, '');
+                setWindSpdStr(s);
+                if (s !== '') onUpdateWeather({ ...weather, windSpeedKts: Math.min(60, Number(s)) });
+              }}
+              onBlur={() => {
+                const v = Math.max(0, Math.min(60, Number(windSpdStr) || 0));
+                setWindSpdStr(String(v));
+                onUpdateWeather({ ...weather, windSpeedKts: v });
+              }}
               className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
@@ -210,13 +308,19 @@ export function PreflightModal({
               Wind Dir (°)
             </span>
             <input
-              type="number"
-              min={0}
-              max={360}
-              value={weather.windDirectionDeg}
-              onChange={(e) =>
-                onUpdateWeather({ ...weather, windDirectionDeg: Number(e.target.value) % 360 })
-              }
+              type="text"
+              inputMode="numeric"
+              value={windDirStr}
+              onChange={(e) => {
+                const s = e.target.value.replace(/[^0-9]/g, '');
+                setWindDirStr(s);
+                if (s !== '') onUpdateWeather({ ...weather, windDirectionDeg: Number(s) % 360 });
+              }}
+              onBlur={() => {
+                const v = ((Number(windDirStr) || 0) % 360 + 360) % 360;
+                setWindDirStr(String(v));
+                onUpdateWeather({ ...weather, windDirectionDeg: v });
+              }}
               className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
@@ -226,11 +330,21 @@ export function PreflightModal({
               Temp (°C)
             </span>
             <input
-              type="number"
-              min={-20}
-              max={50}
-              value={weather.tempC}
-              onChange={(e) => onUpdateWeather({ ...weather, tempC: Number(e.target.value) || 0 })}
+              type="text"
+              inputMode="numeric"
+              value={tempStr}
+              onChange={(e) => {
+                const s = e.target.value.replace(/[^0-9-]/g, '');
+                setTempStr(s);
+                if (s !== '' && s !== '-') {
+                  onUpdateWeather({ ...weather, tempC: Math.max(-20, Math.min(50, Number(s))) });
+                }
+              }}
+              onBlur={() => {
+                const v = Math.max(-20, Math.min(50, Number(tempStr) || 0));
+                setTempStr(String(v));
+                onUpdateWeather({ ...weather, tempC: v });
+              }}
               className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
@@ -240,13 +354,19 @@ export function PreflightModal({
               Vis (SM)
             </span>
             <input
-              type="number"
-              min={1}
-              max={15}
-              value={weather.visibilitySm}
-              onChange={(e) =>
-                onUpdateWeather({ ...weather, visibilitySm: Number(e.target.value) || 1 })
-              }
+              type="text"
+              inputMode="numeric"
+              value={visStr}
+              onChange={(e) => {
+                const s = e.target.value.replace(/[^0-9]/g, '');
+                setVisStr(s);
+                if (s !== '') onUpdateWeather({ ...weather, visibilitySm: Math.max(1, Math.min(15, Number(s))) });
+              }}
+              onBlur={() => {
+                const v = Math.max(1, Math.min(15, Number(visStr) || 1));
+                setVisStr(String(v));
+                onUpdateWeather({ ...weather, visibilitySm: v });
+              }}
               className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>

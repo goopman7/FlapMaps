@@ -32,6 +32,7 @@ import {
 import { FuelCalibrationModal } from './components/FuelCalibrationModal';
 import { HangarModal } from './components/HangarModal';
 import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
+import { LogbookModal } from './components/LogbookModal';
 import { Part103GuideModal } from './components/Part103GuideModal';
 import { PersonalLzModal } from './components/PersonalLzModal';
 import { PinReportModal, type PinModerationReason } from './components/PinReportModal';
@@ -44,6 +45,13 @@ import {
   type AircraftProfile,
   type FuelCalibrationStore,
   STARTER_AIRCRAFT,
+  deleteFleetProfile,
+  getEffectiveCruiseKts,
+  loadActiveAircraftFromFleet,
+  loadFleetProfiles,
+  recordFlightSpeedOnly,
+  saveFleetProfile,
+  setActiveAircraftId,
   type WeatherConditions,
   assessMountainWindHazard,
   calculateFuelAndRange,
@@ -56,6 +64,12 @@ import {
   recordFlightFuelCalibration,
   resetAircraftFuelCalibration,
 } from './lib/flightPhysics';
+import {
+  createFlightLogEntry,
+  loadFlightLogbook,
+  saveFlightLogbook,
+  type FlightLogEntry,
+} from './lib/flightLogbook';
 import {
   BACKCOUNTRY_PUBLIC_LZS,
   STARTER_PIT_STOPS,
@@ -183,7 +197,18 @@ export default function App() {
   );
   const [gpsStatus, setGpsStatus] = useState<'live' | 'paused' | 'denied'>('paused');
 
-  const [aircraft, setAircraft] = useState<AircraftProfile>(STARTER_AIRCRAFT[0]);
+  const [fleet, setFleet] = useState<AircraftProfile[]>(() =>
+    loadFleetProfiles(STARTER_AIRCRAFT)
+  );
+  const [aircraft, setAircraft] = useState<AircraftProfile>(() =>
+    loadActiveAircraftFromFleet(loadFleetProfiles(STARTER_AIRCRAFT))
+  );
+  const [hangarCreateMode, setHangarCreateMode] = useState(false);
+  const [returnToPreflight, setReturnToPreflight] = useState(false);
+  const [logbookEntries, setLogbookEntries] = useState<FlightLogEntry[]>(() =>
+    loadFlightLogbook()
+  );
+  const [showLogbook, setShowLogbook] = useState(false);
   const [fuelCalStore, setFuelCalStore] = useState<FuelCalibrationStore>(() =>
     loadFuelCalibrationStore()
   );
@@ -238,6 +263,12 @@ export default function App() {
   const [hiddenPinIds, setHiddenPinIds] = useState<string[]>(() => loadHiddenPinIds());
   const [fuelCalPrompt, setFuelCalPrompt] = useState<{
     wasSimFlight: boolean;
+    departureCode: string;
+    departureName: string;
+    arrivalCode: string;
+    arrivalName: string;
+    visitedStops: string[];
+    durationMinutes: number;
     startFuelGal: number;
     estimatedEndFuelGal: number;
     distanceFlownMiles: number;
@@ -247,6 +278,11 @@ export default function App() {
   const flightStartFuelRef = useRef<number>(fuelRemainingGal);
   const flightDistanceFlownRef = useRef<number>(0);
   const flightWasSimRef = useRef<boolean>(false);
+  const flightStartTimeMsRef = useRef<number>(Date.now());
+  const flightDepartureRef = useRef<{ code: string; name: string }>({
+    code: 'KAJR',
+    name: 'Habersham County',
+  });
 
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
   const [liveTfrs, setLiveTfrs] = useState<GeoJSON.FeatureCollection | null>(null);
@@ -632,15 +668,20 @@ export default function App() {
     return bearingDegrees(position[0], position[1], destination[0], destination[1]);
   }, [isSimulating, simActiveHeading, divertTarget, position, destination]);
 
+  const effectiveCruiseKts = useMemo(
+    () => getEffectiveCruiseKts(aircraft, activeFuelCalibration),
+    [aircraft, activeFuelCalibration]
+  );
+
   const windTriangle = useMemo(
     () =>
       calculateWindCorrectedGroundspeed(
-        aircraft.cruiseSpeedKts,
+        effectiveCruiseKts,
         weather.windSpeedKts,
         weather.windDirectionDeg,
         referenceCourseTrueDeg
       ),
-    [aircraft.cruiseSpeedKts, weather.windSpeedKts, weather.windDirectionDeg, referenceCourseTrueDeg]
+    [effectiveCruiseKts, weather.windSpeedKts, weather.windDirectionDeg, referenceCourseTrueDeg]
   );
 
   const windCorrectedGsMph = windTriangle.groundSpeedMph;
@@ -1464,6 +1505,11 @@ export default function App() {
     flightStartFuelRef.current = fuelRemainingGal;
     flightDistanceFlownRef.current = 0;
     flightWasSimRef.current = startSim;
+    flightStartTimeMsRef.current = Date.now();
+    const startClosest = nearestSafeForCraft.distanceMiles <= 3.0 ? nearestSafeForCraft.stop : null;
+    flightDepartureRef.current = startClosest
+      ? { code: startClosest.code, name: startClosest.name }
+      : { code: 'GPS', name: `${position[0].toFixed(2)}, ${position[1].toFixed(2)}` };
 
     setShowPreflight(false);
     setFlightMode('travel');
@@ -1484,6 +1530,27 @@ export default function App() {
     const flown = flightDistanceFlownRef.current;
     const startFuel = flightStartFuelRef.current;
     const wasSim = flightWasSimRef.current;
+    const elapsedMin = Math.max(1, (Date.now() - flightStartTimeMsRef.current) / 60000);
+    const simEstMin =
+      flown > 0 ? Math.max(1, (flown / Math.max(15, aircraft.cruiseSpeedKts * 1.15078)) * 60) : elapsedMin;
+    const durationMinutes = wasSim ? simEstMin : elapsedMin;
+
+    const endClosest = nearestSafeForCraft.distanceMiles <= 3.0 ? nearestSafeForCraft.stop : null;
+    const arrivalCode =
+      divertTargetStop?.code ??
+      endClosest?.code ??
+      snappedLandingZone?.code ??
+      'GPS';
+    const arrivalName =
+      divertTargetStop?.name ??
+      endClosest?.name ??
+      snappedLandingZone?.name ??
+      `${position[0].toFixed(2)}, ${position[1].toFixed(2)}`;
+    const visitedStops = [
+      flightDepartureRef.current.code,
+      ...manualPitStops.map((s) => s.code),
+      arrivalCode,
+    ];
 
     setIsSimulating(false);
     setFlightMode('planning');
@@ -1495,10 +1562,16 @@ export default function App() {
     setActiveRemainingMiles(null);
     setSimActiveHeading(null);
 
-    // Prompt optional Post-Flight Fuel Calibration if meaningful distance was flown
-    if (flown >= 0.5 && startFuel - fuelRemainingGal > 0.03) {
+    // Prompt Post-Flight Logbook & Fuel Calibration if any meaningful distance was flown
+    if (flown >= 0.3) {
       setFuelCalPrompt({
         wasSimFlight: wasSim,
+        departureCode: flightDepartureRef.current.code,
+        departureName: flightDepartureRef.current.name,
+        arrivalCode,
+        arrivalName,
+        visitedStops,
+        durationMinutes,
         startFuelGal: startFuel,
         estimatedEndFuelGal: fuelRemainingGal,
         distanceFlownMiles: flown,
@@ -1506,30 +1579,192 @@ export default function App() {
     }
   };
 
-  const handleSaveFuelCalibration = (actualRemainingGal: number) => {
+  const appendLogbookEntry = useCallback((entry: FlightLogEntry) => {
+    setLogbookEntries((prev) => {
+      const next = [entry, ...prev];
+      saveFlightLogbook(next);
+      return next;
+    });
+  }, []);
+
+  const handleDeleteLogbookEntry = useCallback((id: string) => {
+    setLogbookEntries((prev) => {
+      const next = prev.filter((e) => e.id !== id);
+      saveFlightLogbook(next);
+      return next;
+    });
+  }, []);
+
+  const handleAddManualLogEntry = useCallback(
+    (params: {
+      departureCode: string;
+      arrivalCode: string;
+      distanceMiles: number;
+      durationMinutes: number;
+      actualBurnGal: number | null;
+      notes: string;
+    }) => {
+      const expectedBurn = Number(
+        ((params.durationMinutes / 60) * aircraft.burnRateGph).toFixed(2)
+      );
+      const entry = createFlightLogEntry({
+        aircraftId: aircraft.id,
+        aircraftName: aircraft.name,
+        wasSimFlight: false,
+        departureCode: params.departureCode,
+        departureName: params.departureCode,
+        arrivalCode: params.arrivalCode,
+        arrivalName: params.arrivalCode,
+        visitedStops: [params.departureCode, params.arrivalCode],
+        distanceMiles: params.distanceMiles,
+        durationMinutes: params.durationMinutes,
+        startFuelGal: aircraft.mainTankGal + aircraft.auxTankGal,
+        estimatedBurnGal: expectedBurn,
+        actualBurnGal: params.actualBurnGal,
+        notes: params.notes,
+      });
+      appendLogbookEntry(entry);
+
+      if (params.actualBurnGal && params.actualBurnGal > 0.02 && expectedBurn > 0.05) {
+        const { store } = recordFlightFuelCalibration(
+          fuelCalStore,
+          aircraft.id,
+          expectedBurn,
+          params.actualBurnGal,
+          {
+            distanceMiles: params.distanceMiles,
+            durationMinutes: params.durationMinutes,
+            specCruiseKts: aircraft.cruiseSpeedKts,
+          }
+        );
+        setFuelCalStore(store);
+      } else if (params.distanceMiles >= 1.5 && params.durationMinutes >= 4) {
+        const { store } = recordFlightSpeedOnly(
+          fuelCalStore,
+          aircraft.id,
+          params.distanceMiles,
+          params.durationMinutes,
+          aircraft.cruiseSpeedKts
+        );
+        setFuelCalStore(store);
+      }
+    },
+    [aircraft, appendLogbookEntry, fuelCalStore]
+  );
+
+  const handleSaveFuelCalibration = (
+    actualRemainingGal: number,
+    notes: string,
+    applyLearning: boolean
+  ) => {
     if (!fuelCalPrompt) return;
     const expectedBurn = Math.max(0, fuelCalPrompt.startFuelGal - fuelCalPrompt.estimatedEndFuelGal);
     const actualBurn = Math.max(0, fuelCalPrompt.startFuelGal - actualRemainingGal);
-    const { store, entry } = recordFlightFuelCalibration(
-      fuelCalStore,
-      aircraft.id,
-      expectedBurn,
-      actualBurn
-    );
-    setFuelCalStore(store);
+    let learnedFactor: number | null = null;
+    let learnedKts: number | undefined;
+
+    if (applyLearning) {
+      const { store, entry } = recordFlightFuelCalibration(
+        fuelCalStore,
+        aircraft.id,
+        expectedBurn,
+        actualBurn,
+        {
+          distanceMiles: fuelCalPrompt.distanceFlownMiles,
+          durationMinutes: fuelCalPrompt.durationMinutes,
+          specCruiseKts: aircraft.cruiseSpeedKts,
+        }
+      );
+      setFuelCalStore(store);
+      learnedFactor = entry.factor;
+      learnedKts = entry.learnedCruiseKts;
+    }
     setFuelRemainingGal(actualRemainingGal);
+
+    const logEntry = createFlightLogEntry({
+      aircraftId: aircraft.id,
+      aircraftName: aircraft.name,
+      wasSimFlight: fuelCalPrompt.wasSimFlight,
+      departureCode: fuelCalPrompt.departureCode,
+      departureName: fuelCalPrompt.departureName,
+      arrivalCode: fuelCalPrompt.arrivalCode,
+      arrivalName: fuelCalPrompt.arrivalName,
+      visitedStops: fuelCalPrompt.visitedStops,
+      distanceMiles: fuelCalPrompt.distanceFlownMiles,
+      durationMinutes: fuelCalPrompt.durationMinutes,
+      startFuelGal: fuelCalPrompt.startFuelGal,
+      estimatedBurnGal: expectedBurn,
+      actualBurnGal: actualBurn,
+      notes,
+    });
+    appendLogbookEntry(logEntry);
     setFuelCalPrompt(null);
 
     showTimedMapToast(
       {
         severity: 'info',
-        badge: 'FUEL METER CALIBRATED',
-        title: `Burn Factor Updated → ${entry.factor.toFixed(2)}x`,
-        subtitle: `Saved from ${entry.flightsLogged} logged flight${entry.flightsLogged === 1 ? '' : 's'} for ${aircraft.name.split('(')[0].trim()}.`,
-        vehicleLine: 'Future fuel burn & safe range calculations now reflect your real craft.',
+        badge: applyLearning ? 'LOGGED & LEARNED' : 'SAVED TO LOGBOOK',
+        title:
+          learnedFactor !== null
+            ? `${logEntry.departureCode} → ${logEntry.arrivalCode} · ${learnedFactor.toFixed(2)}x${
+                learnedKts ? ` · ${Math.round(learnedKts)} KT` : ''
+              }`
+            : `${logEntry.departureCode} → ${logEntry.arrivalCode} (${logEntry.distanceMiles} MI)`,
+        subtitle: `Saved to Pilot Logbook${logEntry.actualMpg ? ` (${logEntry.actualMpg} MPG actual)` : ''}.`,
+        vehicleLine: applyLearning
+          ? `Updated ${aircraft.name.split('(')[0].trim()}'s real-world fuel & speed curve.`
+          : 'Aircraft learning curve left unchanged.',
       },
       undefined,
       4500
+    );
+  };
+
+  const handleLogFlightWithoutCalibration = (notes: string, applySpeedLearning: boolean) => {
+    if (!fuelCalPrompt) return;
+    const expectedBurn = Math.max(0, fuelCalPrompt.startFuelGal - fuelCalPrompt.estimatedEndFuelGal);
+    if (applySpeedLearning && fuelCalPrompt.distanceFlownMiles >= 1.5 && fuelCalPrompt.durationMinutes >= 4) {
+      const { store } = recordFlightSpeedOnly(
+        fuelCalStore,
+        aircraft.id,
+        fuelCalPrompt.distanceFlownMiles,
+        fuelCalPrompt.durationMinutes,
+        aircraft.cruiseSpeedKts
+      );
+      setFuelCalStore(store);
+    }
+
+    const logEntry = createFlightLogEntry({
+      aircraftId: aircraft.id,
+      aircraftName: aircraft.name,
+      wasSimFlight: fuelCalPrompt.wasSimFlight,
+      departureCode: fuelCalPrompt.departureCode,
+      departureName: fuelCalPrompt.departureName,
+      arrivalCode: fuelCalPrompt.arrivalCode,
+      arrivalName: fuelCalPrompt.arrivalName,
+      visitedStops: fuelCalPrompt.visitedStops,
+      distanceMiles: fuelCalPrompt.distanceFlownMiles,
+      durationMinutes: fuelCalPrompt.durationMinutes,
+      startFuelGal: fuelCalPrompt.startFuelGal,
+      estimatedBurnGal: expectedBurn,
+      actualBurnGal: null,
+      notes,
+    });
+    appendLogbookEntry(logEntry);
+    setFuelCalPrompt(null);
+
+    showTimedMapToast(
+      {
+        severity: 'info',
+        badge: 'SAVED TO LOGBOOK',
+        title: `${logEntry.departureCode} → ${logEntry.arrivalCode} (${logEntry.distanceMiles} MI)`,
+        subtitle: applySpeedLearning
+          ? 'Route logged & cruise speed updated for this aircraft.'
+          : 'Open Settings → Pilot Logbook to view miles, visited places, & CSV export.',
+        vehicleLine: 'Fuel burn calibration unchanged.',
+      },
+      undefined,
+      4000
     );
   };
 
@@ -1771,7 +2006,7 @@ export default function App() {
             lat: position[0],
             lon: position[1],
             aircraft_name: aircraft.name,
-            app_version: 'v10',
+            app_version: 'v12',
           });
         } catch {
           // Table may not be initialized yet
@@ -1819,6 +2054,9 @@ export default function App() {
     setPersonalLzs([]);
     setOfflineCachedAtIso(null);
     setFuelCalStore({});
+    setLogbookEntries([]);
+    setFleet([STARTER_AIRCRAFT[0]]);
+    setAircraft(STARTER_AIRCRAFT[0]);
     setTermsRecord(null);
   }, []);
 
@@ -1844,6 +2082,58 @@ export default function App() {
     [manualPitStops]
   );
 
+  const handleSelectActiveAircraft = useCallback((chosen: AircraftProfile) => {
+    setActiveAircraftId(chosen.id);
+    setAircraft(chosen);
+    setFuelRemainingGal(chosen.mainTankGal + chosen.auxTankGal);
+    lowFuelAlertedRef.current = false;
+    criticalFuelAlertedRef.current = false;
+    lastAlertKeyRef.current = {};
+  }, []);
+
+  const handleSaveFleetAircraft = useCallback(
+    (updated: AircraftProfile) => {
+      setFleet((prev) => saveFleetProfile(prev, updated));
+      handleSelectActiveAircraft(updated);
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge: 'AIRCRAFT SAVED',
+          title: updated.name,
+          subtitle: `${updated.cruiseSpeedKts} KT · ${updated.burnRateGph} GPH · ${(
+            updated.mainTankGal + updated.auxTankGal
+          ).toFixed(1)} GAL tank`,
+          vehicleLine: 'Saved to your fleet on this device.',
+        },
+        undefined,
+        3200
+      );
+    },
+    [handleSelectActiveAircraft, showTimedMapToast]
+  );
+
+  const handleDeleteFleetAircraft = useCallback(
+    (aircraftId: string) => {
+      setFleet((prev) => {
+        const next = deleteFleetProfile(prev, aircraftId);
+        if (aircraft.id === aircraftId && next[0]) {
+          handleSelectActiveAircraft(next[0]);
+        }
+        return next;
+      });
+    },
+    [aircraft.id, handleSelectActiveAircraft]
+  );
+
+  const handleCloseHangar = useCallback(() => {
+    setShowHangar(false);
+    setHangarCreateMode(false);
+    if (returnToPreflight) {
+      setReturnToPreflight(false);
+      setShowPreflight(true);
+    }
+  }, [returnToPreflight]);
+
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
   // Keep back-button handler synced with the latest UI layer stack (no stale closures)
@@ -1856,15 +2146,26 @@ export default function App() {
       showEmergencyModal ||
       showSupportModal ||
       showPersonalLzModal ||
+      showLogbook ||
       Boolean(reportingPin) ||
       Boolean(fuelCalPrompt)
     ) {
+      if (showHangar && returnToPreflight) {
+        setShowHangar(false);
+        setHangarCreateMode(false);
+        setReturnToPreflight(false);
+        setShowPreflight(true);
+        return;
+      }
       setShowHangar(false);
+      setHangarCreateMode(false);
+      setReturnToPreflight(false);
       setShowPreflight(false);
       setShowGuide(false);
       setShowEmergencyModal(false);
       setShowSupportModal(false);
       setShowPersonalLzModal(false);
+      setShowLogbook(false);
       setReportingPin(null);
       setFuelCalPrompt(null);
       return;
@@ -1925,24 +2226,41 @@ export default function App() {
       {showHangar && (
         <HangarModal
           profile={aircraft}
-          fuelCalibration={activeFuelCalibration}
+          fleet={fleet}
+          fuelCalStore={fuelCalStore}
+          logbookCount={logbookEntries.length}
+          initialCreateNew={hangarCreateMode}
+          returnToPreflight={returnToPreflight}
+          onOpenLogbook={() => {
+            setReturnToPreflight(false);
+            setShowLogbook(true);
+          }}
           onResetFuelCalibration={(id) => {
             setFuelCalStore((prev) => resetAircraftFuelCalibration(prev, id));
           }}
-          onChange={(updated) => {
-            setAircraft(updated);
-            setFuelRemainingGal(updated.mainTankGal + updated.auxTankGal);
-            lowFuelAlertedRef.current = false;
-            criticalFuelAlertedRef.current = false;
-            lastAlertKeyRef.current = {};
-          }}
-          onClose={() => setShowHangar(false)}
+          onDeleteAircraft={handleDeleteFleetAircraft}
+          onChange={handleSaveFleetAircraft}
+          onClose={handleCloseHangar}
+        />
+      )}
+
+      {showLogbook && (
+        <LogbookModal
+          entries={logbookEntries}
+          aircraft={aircraft}
+          fleet={fleet}
+          fuelCalStore={fuelCalStore}
+          onDeleteEntry={handleDeleteLogbookEntry}
+          onAddManualEntry={handleAddManualLogEntry}
+          onClose={() => setShowLogbook(false)}
         />
       )}
 
       {showPreflight && (
         <PreflightModal
           profile={aircraft}
+          fleet={fleet}
+          fuelCalStore={fuelCalStore}
           weather={weather}
           position={position}
           routeMiles={plannedRoute.totalMiles}
@@ -1953,6 +2271,19 @@ export default function App() {
           activeTfrHits={activeTfrHits}
           isHeadwindExcessive={windTriangle.isHeadwindExcessive}
           windCorrectedGsMph={windCorrectedGsMph}
+          onSelectAircraft={handleSelectActiveAircraft}
+          onEditAircraftFromPreflight={() => {
+            setShowPreflight(false);
+            setHangarCreateMode(false);
+            setReturnToPreflight(true);
+            setShowHangar(true);
+          }}
+          onCreateAircraftFromPreflight={() => {
+            setShowPreflight(false);
+            setHangarCreateMode(true);
+            setReturnToPreflight(true);
+            setShowHangar(true);
+          }}
           onUpdateWeather={setWeather}
           onLaunchTravelMode={handleLaunchTravelMode}
           onClose={() => setShowPreflight(false)}
@@ -2024,12 +2355,16 @@ export default function App() {
         <FuelCalibrationModal
           aircraft={aircraft}
           wasSimFlight={fuelCalPrompt.wasSimFlight}
+          departureCode={fuelCalPrompt.departureCode}
+          arrivalCode={fuelCalPrompt.arrivalCode}
+          durationMinutes={fuelCalPrompt.durationMinutes}
           startFuelGal={fuelCalPrompt.startFuelGal}
           estimatedEndFuelGal={fuelCalPrompt.estimatedEndFuelGal}
           distanceFlownMiles={fuelCalPrompt.distanceFlownMiles}
           currentCalibration={activeFuelCalibration}
           onSaveActualFuel={handleSaveFuelCalibration}
-          onSkip={() => setFuelCalPrompt(null)}
+          onLogWithoutCalibration={handleLogFlightWithoutCalibration}
+          onDiscard={() => setFuelCalPrompt(null)}
         />
       )}
 
@@ -2048,6 +2383,7 @@ export default function App() {
           toolsOpen={toolsOpen}
           includeBackcountryLzs={includeBackcountryLzs}
           personalLzCount={personalLzs.length}
+          logbookCount={logbookEntries.length}
           gpsEnabled={gpsEnabled}
           proLayer={proLayer}
           beginnerEasyLabels={beginnerEasyLabels}
@@ -2065,6 +2401,7 @@ export default function App() {
           onSetToolsOpen={setToolsOpen}
           onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
           onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
+          onOpenLogbook={() => setShowLogbook(true)}
           onToggleGps={() => setGpsEnabled((v) => !v)}
           onTogglePro={() => setProLayer((p) => !p)}
           onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
@@ -2078,7 +2415,11 @@ export default function App() {
           onCacheRouteOffline={handleCacheRouteOffline}
           onOpenSupportModal={() => setShowSupportModal(true)}
           onWindowModeChange={setWindowMode}
-          onOpenHangar={() => setShowHangar(true)}
+          onOpenHangar={() => {
+            setHangarCreateMode(false);
+            setReturnToPreflight(false);
+            setShowHangar(true);
+          }}
           onOpenPreflight={() => setShowPreflight(true)}
           onOpenGuide={() => setShowGuide(true)}
           onEndTrip={handleEndTrip}
@@ -2189,6 +2530,7 @@ export default function App() {
                 toolsOpen={toolsOpen}
                 includeBackcountryLzs={includeBackcountryLzs}
                 personalLzCount={personalLzs.length}
+                logbookCount={logbookEntries.length}
                 gpsEnabled={gpsEnabled}
                 proLayer={proLayer}
                 beginnerEasyLabels={beginnerEasyLabels}
@@ -2206,6 +2548,7 @@ export default function App() {
                 onSetToolsOpen={setToolsOpen}
                 onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
                 onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
+                onOpenLogbook={() => setShowLogbook(true)}
                 onToggleGps={() => setGpsEnabled((v) => !v)}
                 onTogglePro={() => setProLayer((p) => !p)}
                 onToggleBeginnerLabels={() => setBeginnerEasyLabels((v) => !v)}
@@ -2219,7 +2562,11 @@ export default function App() {
                 onCacheRouteOffline={handleCacheRouteOffline}
                 onOpenSupportModal={() => setShowSupportModal(true)}
                 onWindowModeChange={setWindowMode}
-                onOpenHangar={() => setShowHangar(true)}
+                onOpenHangar={() => {
+            setHangarCreateMode(false);
+            setReturnToPreflight(false);
+            setShowHangar(true);
+          }}
                 onOpenPreflight={() => setShowPreflight(true)}
                 onOpenGuide={() => setShowGuide(true)}
                 onEndTrip={handleEndTrip}

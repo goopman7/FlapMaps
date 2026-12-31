@@ -1421,33 +1421,47 @@ export function FlightMap({
         </div>
       )}
 
-      {/* Upper-Left Compact Legend Trigger (sits cleanly above Left HUD Cubes — never hits bottom bar) */}
+      {/* Upper-Left Compact Legend Trigger (opens clean z-40 modal sheet so TRACK-UP/SATELLITE never overlap it) */}
       <div className="absolute top-[84px] left-2 z-20">
-        {!legendOpen ? (
-          <button
-            onClick={() => onSetLegendOpen(true)}
-            title="Map bubbles & symbol key"
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-panel)]/92 text-[var(--text-primary)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer hover:bg-[var(--runway-yellow)] hover:text-[#111317] backdrop-blur-sm"
+        <button
+          onClick={() => onSetLegendOpen(!legendOpen)}
+          title="Map bubbles & symbol key"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            legendOpen
+              ? 'bg-[var(--runway-yellow)] text-[#111317]'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)] hover:bg-[var(--runway-yellow)] hover:text-[#111317]'
+          }`}
+        >
+          <Info className="w-3.5 h-3.5" />
+          <span>KEY</span>
+        </button>
+      </div>
+
+      {/* Compact Scrollable Map Key Modal Sheet (z-40 — always above all map buttons, tap outside or X to close) */}
+      {legendOpen && (
+        <div
+          className="absolute inset-0 z-40 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-3"
+          onClick={() => onSetLegendOpen(false)}
+        >
+          <div
+            className="enamel-plate rounded-2xl w-[min(19.5rem,calc(100%-0.5rem))] max-h-[62dvh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
           >
-            <Info className="w-3.5 h-3.5" />
-            <span>KEY</span>
-          </button>
-        ) : (
-          <div className="enamel-plate rounded-xl p-3 w-[min(19rem,calc(100vw-2.5rem))] shadow-2xl space-y-2 text-xs">
-            <div className="flex items-center justify-between border-b border-[var(--border-bezel)]/40 pb-1">
-              <span className="font-display font-bold tracking-widest uppercase text-xs">
+            <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)]/40 px-3 py-2 shrink-0 bg-[var(--bg-panel)]">
+              <span className="font-display font-bold tracking-widest uppercase text-xs flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
                 MAP BUBBLES &amp; SYMBOLS
               </span>
               <button
                 onClick={() => onSetLegendOpen(false)}
-                className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                className="p-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-black/10 cursor-pointer"
                 aria-label="Close legend"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
-
-            <div className="space-y-1.5 text-[11px]">
+            <div className="p-2.5 overflow-y-auto flex-1 min-h-0">
+            <div className="space-y-1.5 text-[10px] sm:text-[11px] leading-snug">
               <div className="flex items-center gap-2">
                 <span className="w-4 h-4 rounded-full bg-[#ff3b30]/40 border-2 border-dashed border-[#ff6b6b] shrink-0" />
                 <span><strong>Red / Crimson:</strong> Restricted, Military, or Active FAA TFR</span>
@@ -1497,9 +1511,10 @@ export function FlightMap({
                 <span><strong>Pilot Pins (W/C/F/LZ/!):</strong> Live Pilot Reports</span>
               </div>
             </div>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Upper-Right Compact Map Orientation, Satellite, & Re-Center Pills (under MapLibre Zoom, above Right HUD Cubes) */}
       <div className="absolute top-[84px] right-2 z-20 flex flex-col gap-1.5 items-end">
@@ -1750,13 +1765,13 @@ export function FlightMap({
       )}
 
       {/* Unified Floating Bottom Cockpit Dock (Single Row — Zero Collisions!) */}
-      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-12px)]">
-        <div className="flex items-center gap-1 sm:gap-1.5 bg-[#0b1220]/94 px-1.5 sm:px-2 py-1.5 rounded-2xl border border-white/25 shadow-2xl backdrop-blur-md overflow-x-auto no-scrollbar">
+      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-8px)]">
+        <div className="flex items-center gap-1 sm:gap-1.5 bg-[#0b1220]/94 px-1 sm:px-2 py-1 sm:py-1.5 rounded-2xl border border-white/25 shadow-2xl backdrop-blur-md overflow-x-auto no-scrollbar">
           {flightMode === 'travel' ? (
             <>
               <button
                 onClick={onToggleSimulate}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
                   isSimulating
                     ? 'bg-[var(--runway-yellow)] text-[#111317]'
                     : 'bg-white/15 text-white hover:bg-white/25'
@@ -1770,7 +1785,7 @@ export function FlightMap({
                 <button
                   onClick={onCycleSimSpeed}
                   title="Change simulator playback speed"
-                  className="px-2 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[var(--runway-yellow)] font-mono text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                  className="px-1.5 sm:px-2 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-[var(--runway-yellow)] font-mono text-[10px] sm:text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
                 >
                   {simSpeedMultiplier}x
                 </button>
@@ -1798,7 +1813,7 @@ export function FlightMap({
               <button
                 onClick={onOpenPersonalLzs}
                 title="Open your private local Personal Saved LZs"
-                className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Star className="w-3 h-3 text-[#c084fc] fill-[#c084fc] shrink-0" />
                 <span>LZs{personalLzCount > 0 ? ` (${personalLzCount})` : ''}</span>
@@ -1810,7 +1825,7 @@ export function FlightMap({
                   onSetPitstopSheetOpen(!pitstopSheetOpen);
                 }}
                 title="Find nearby landing spots & fuel sorted by range — non-emergency stop"
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
                   pitstopSheetOpen
                     ? 'bg-[var(--tower-teal)] text-white ring-1 ring-[#38bdf8]'
                     : 'bg-white/12 hover:bg-[var(--tower-teal)] text-white'
@@ -1825,7 +1840,7 @@ export function FlightMap({
                   onSetPitstopSheetOpen(false);
                   onSetReportSheetOpen(!reportSheetOpen);
                 }}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
                   reportSheetOpen
                     ? 'bg-[var(--runway-yellow)] text-[#111317]'
                     : 'bg-white/12 hover:bg-[var(--runway-yellow)] hover:text-[#111317] text-white'
@@ -1862,7 +1877,7 @@ export function FlightMap({
               <button
                 type="button"
                 onClick={onOpenPersonalLzs}
-                className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+                className="flex items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-xl bg-white/12 hover:bg-[#9333ea]/60 text-white font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Star className="w-3 h-3 text-[#c084fc] fill-[#c084fc] shrink-0" />
                 <span>LZs{personalLzCount > 0 ? ` (${personalLzCount})` : ''}</span>
@@ -1874,7 +1889,7 @@ export function FlightMap({
                   onSetPitstopSheetOpen(false);
                   onSetReportSheetOpen(!reportSheetOpen);
                 }}
-                className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl font-display text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-xl font-display text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0 ${
                   reportSheetOpen
                     ? 'bg-[var(--runway-yellow)] text-[#111317]'
                     : 'bg-white/12 hover:bg-[var(--runway-yellow)] hover:text-[#111317] text-white'

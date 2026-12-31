@@ -94,6 +94,7 @@ interface DashClusterProps {
   toolsOpen: boolean;
   includeBackcountryLzs: boolean;
   personalLzCount: number;
+  logbookCount: number;
   gpsEnabled: boolean;
   proLayer: boolean;
   beginnerEasyLabels: boolean;
@@ -111,6 +112,7 @@ interface DashClusterProps {
   onSetToolsOpen: (open: boolean) => void;
   onToggleBackcountryLzs: () => void;
   onOpenPersonalLzs: () => void;
+  onOpenLogbook: () => void;
   onToggleGps: () => void;
   onTogglePro: () => void;
   onToggleBeginnerLabels: () => void;
@@ -147,6 +149,7 @@ export const DashCluster = memo(function DashCluster({
   toolsOpen,
   includeBackcountryLzs,
   personalLzCount,
+  logbookCount,
   gpsEnabled,
   proLayer,
   beginnerEasyLabels,
@@ -164,6 +167,7 @@ export const DashCluster = memo(function DashCluster({
   onSetToolsOpen,
   onToggleBackcountryLzs,
   onOpenPersonalLzs,
+  onOpenLogbook,
   onToggleGps,
   onTogglePro,
   onToggleBeginnerLabels,
@@ -246,17 +250,18 @@ export const DashCluster = memo(function DashCluster({
       <div className="flex items-center justify-between gap-1.5 min-w-0">
         {/* Left: Brand + Aircraft Selector */}
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="shrink-0 px-1.5 sm:px-2 py-1 rounded-md bg-[#070b12] border border-white/15 text-[var(--runway-yellow)] font-display text-[11px] sm:text-xs font-bold tracking-widest uppercase">
-            FLAPMAPS
+          <span className="shrink-0 px-1.5 sm:px-2 py-1 rounded-md bg-[#070b12] border border-white/15 text-[var(--runway-yellow)] font-display text-[10px] sm:text-xs font-bold tracking-wider sm:tracking-widest uppercase">
+            <span className="hidden min-[390px]:inline">FLAPMAPS</span>
+            <span className="min-[390px]:hidden">FM</span>
           </span>
 
           <button
             onClick={onOpenHangar}
             title="Pick your aircraft class, map icon, forward cone visibility, fuel tank, and wingspan"
-            className="flex items-center gap-1 px-2 py-1 rounded-md border border-white/20 bg-[#1b2432] hover:bg-[#253144] text-[#f8fafc] text-[11px] sm:text-xs font-display font-bold uppercase tracking-wide cursor-pointer min-w-0 flex-1 sm:flex-initial sm:max-w-[230px]"
+            className="flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-md border border-white/20 bg-[#1b2432] hover:bg-[#253144] text-[#f8fafc] text-[10px] sm:text-xs font-display font-bold uppercase tracking-wide cursor-pointer min-w-[78px] flex-1 sm:flex-initial sm:max-w-[230px]"
           >
             <Plane className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
-            <span className="truncate">{aircraftName}</span>
+            <span className="truncate">{aircraftName.split('(')[0].trim()}</span>
             <ChevronDown className="w-3 h-3 opacity-70 shrink-0 ml-auto" />
           </button>
 
@@ -426,6 +431,22 @@ export const DashCluster = memo(function DashCluster({
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-[#9333ea] text-white text-[10px] font-mono">
                     {personalLzCount}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    onOpenLogbook();
+                    onSetToolsOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[var(--bg-chassis)] border border-[var(--border-bezel)] text-xs font-bold cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-[var(--radar-green)] shrink-0" />
+                    Pilot Logbook &amp; Efficiency
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--tower-teal)] text-white text-[10px] font-mono">
+                    {logbookCount}
                   </span>
                 </button>
 

@@ -27,7 +27,7 @@ export function PersonalLzModal({
   const [latStr, setLatStr] = useState(currentDestination[0].toFixed(5));
   const [lonStr, setLonStr] = useState(currentDestination[1].toFixed(5));
   const [surface, setSurface] = useState<PitStop['surface']>('Open Field');
-  const [runwayLengthFt, setRunwayLengthFt] = useState(900);
+  const [runwayLengthStr, setRunwayLengthStr] = useState('900');
   const [hasMogasNearby, setHasMogasNearby] = useState(false);
   const [notes, setNotes] = useState('');
   const [permissionConfirmed, setPermissionConfirmed] = useState(false);
@@ -55,7 +55,7 @@ export function PersonalLzModal({
       lat,
       lon,
       surface,
-      runwayLengthFt,
+      runwayLengthFt: Math.max(150, Math.min(8000, Number(runwayLengthStr) || 900)),
       notes,
       hasMogasNearby,
     });
@@ -224,12 +224,15 @@ export function PersonalLzModal({
                 Clear Length (FT)
               </span>
               <input
-                type="number"
-                min={150}
-                max={8000}
-                step={50}
-                value={runwayLengthFt}
-                onChange={(e) => setRunwayLengthFt(Number(e.target.value) || 600)}
+                type="text"
+                inputMode="numeric"
+                value={runwayLengthStr}
+                onChange={(e) => setRunwayLengthStr(e.target.value.replace(/[^0-9]/g, ''))}
+                onBlur={() => {
+                  const v = Math.max(150, Math.min(8000, Number(runwayLengthStr) || 900));
+                  setRunwayLengthStr(String(v));
+                }}
+                placeholder="900"
                 className="mt-0.5 w-full p-1.5 rounded border border-[var(--border-bezel)] bg-[var(--bg-panel)] font-mono text-xs"
               />
             </label>
