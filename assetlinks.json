@@ -1,0 +1,16 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.flapmaps.twa",
+      "sha256_cert_fingerprints": [
+        "DE:56:4F:E1:82:82:D8:C8:1B:98:63:90:87:7D:74:D8:F1:AC:8E:D4:F7:EE:CC:5B:66:3D:8E:8E:AD:88:4D:88",
+        "70:39:C7:60:87:C0:CD:48:B1:1C:3F:AE:37:00:A7:10:30:1F:A6:FB:3E:D7:AD:FE:95:39:94:50:DF:48:CC:B8",
+        "8A:88:47:D8:C5:19:D3:58:13:21:36:EE:10:FE:B3:D1:89:23:09:10:44:BB:82:E8:F7:50:92:5D:36:A7:2F:C1"
+      ]
+    }
+  }
+]
