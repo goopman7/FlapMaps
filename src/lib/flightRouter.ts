@@ -1,52 +1,187 @@
-import { type AircraftProfile, checkStripClearance } from './flightPhysics';
+import type { AircraftProfile } from './flightPhysics';
 
 export interface PitStop {
   code: string;
   name: string;
   lat: number;
   lon: number;
-  surface: 'TURF' | 'ASPHALT';
-  runwayWidthFt: number;
-  runwayLengthFt: number;
-  fuelTypes: ('mogas_e0' | '100ll' | 'jet_a' | 'electric')[];
-  freePublic: boolean;
+  fuelType: string;
+  ctafFreq: string;
+  elevationFt: number;
   notes: string;
+  legMiles?: number;
+  clearanceWarning?: string;
 }
 
-export interface HazardCircle {
+export interface HazardZone {
   id: string;
   name: string;
-  kind: 'CLASS_B' | 'CLASS_C' | 'CONGESTED' | 'MOUNTAIN_RIDGE';
   lat: number;
   lon: number;
-  radiusMi: number;
-  ridgeOrientationDeg?: number;
+  radiusMiles: number;
+  kind: 'class_b' | 'class_c' | 'class_d' | 'congested' | 'ridge_rotor';
+  floorFt: string;
+  ceilingFt: string;
+  description: string;
 }
 
-// Starter public-use & ultralight-friendly corridor strips (GA -> Appalachian/Piedmont -> NY)
+export interface SafeRouteResult {
+  waypoints: [number, number][];
+  totalMiles: number;
+  estimatedHours: number;
+  selectedPitStops: PitStop[];
+  avoidedHazards: string[];
+}
+
 export const STARTER_PIT_STOPS: PitStop[] = [
-  { code: 'KAJR', name: 'Habersham County (Cornelia, GA)', lat: 34.4998, lon: -83.5567, surface: 'ASPHALT', runwayWidthFt: 100, runwayLengthFt: 5500, fuelTypes: ['100ll', 'jet_a', 'mogas_e0'], freePublic: true, notes: 'Untowered public field • Mogas 0.6 mi walk' },
-  { code: 'KGVL', name: 'Lee Gilmer Memorial (Gainesville, GA)', lat: 34.2726, lon: -83.8302, surface: 'ASPHALT', runwayWidthFt: 100, runwayLengthFt: 5500, fuelTypes: ['100ll', 'jet_a'], freePublic: true, notes: 'Untowered • Self-serve 100LL' },
-  { code: 'KTOC', name: 'Toccoa RG Letourneau (GA)', lat: 34.5929, lon: -83.2965, surface: 'ASPHALT', runwayWidthFt: 100, runwayLengthFt: 5008, fuelTypes: ['100ll', 'mogas_e0'], freePublic: true, notes: 'Friendly light-sport field • Near gas station' },
-  { code: '24A', name: 'Jackson County (Sylva, NC)', lat: 35.3172, lon: -83.2096, surface: 'ASPHALT', runwayWidthFt: 60, runwayLengthFt: 3212, fuelTypes: ['100ll'], freePublic: true, notes: 'Mountain ridge field — watch cross-ridge winds!' },
-  { code: '0A7', name: 'Hendersonville Turf/Paved (NC)', lat: 35.3075, lon: -82.4332, surface: 'ASPHALT', runwayWidthFt: 50, runwayLengthFt: 3075, fuelTypes: ['100ll', 'mogas_e0'], freePublic: true, notes: 'Popular ultralight/LSA stop' },
-  { code: 'KMWK', name: 'Mount Airy / Surry County (NC)', lat: 36.4597, lon: -80.5530, surface: 'ASPHALT', runwayWidthFt: 75, runwayLengthFt: 4301, fuelTypes: ['100ll', 'jet_a'], freePublic: true, notes: 'Piedmont corridor refueling stop' },
-  { code: 'KW13', name: 'Eagle Nest (Waynesboro, VA)', lat: 38.0770, lon: -78.9445, surface: 'ASPHALT', runwayWidthFt: 50, runwayLengthFt: 2004, fuelTypes: ['100ll', 'mogas_e0'], freePublic: true, notes: 'Shenandoah Valley stop — check Blue Ridge rotor' },
-  { code: 'W29', name: 'Bay Bridge (Stevensville, MD)', lat: 38.9765, lon: -76.3300, surface: 'ASPHALT', runwayWidthFt: 60, runwayLengthFt: 2713, fuelTypes: ['100ll'], freePublic: true, notes: 'Outside DC SFRA — verify TFRs before departing' },
-  { code: 'N40', name: 'Sky Manor (Pittstown, NJ)', lat: 40.5659, lon: -74.9795, surface: 'ASPHALT', runwayWidthFt: 50, runwayLengthFt: 2900, fuelTypes: ['100ll', 'mogas_e0'], freePublic: true, notes: 'Classic grass-edge GA/LSA pit stop west of NYC Class B' },
-  { code: '1B1', name: 'Columbia County (Hudson, NY)', lat: 42.2913, lon: -73.7103, surface: 'ASPHALT', runwayWidthFt: 100, runwayLengthFt: 5350, fuelTypes: ['100ll', 'jet_a'], freePublic: true, notes: 'Hudson Valley gateway north of NYC' },
+  {
+    code: 'KAJR',
+    name: 'Habersham County',
+    lat: 34.4998,
+    lon: -83.5567,
+    fuelType: '100LL / Mogas nearby',
+    ctafFreq: '122.8 MHz',
+    elevationFt: 1448,
+    notes: 'Friendly North GA uncontrolled field, open ramp access.',
+  },
+  {
+    code: 'KGVL',
+    name: 'Lee Gilmer Memorial',
+    lat: 34.2726,
+    lon: -83.8302,
+    fuelType: '100LL / Jet-A',
+    ctafFreq: '123.075 MHz',
+    elevationFt: 1276,
+    notes: 'Watch Lake Lanier weekend traffic and city congested area.',
+  },
+  {
+    code: 'KTOC',
+    name: 'Toccoa RG Letourneau',
+    lat: 34.5929,
+    lon: -83.2965,
+    fuelType: '100LL / Ethanol-free Mogas 0.3 mi',
+    ctafFreq: '122.8 MHz',
+    elevationFt: 996,
+    notes: 'Great ultralight-friendly uncontrolled stop.',
+  },
+  {
+    code: 'KDZJ',
+    name: 'Blairsville Airport',
+    lat: 34.8543,
+    lon: -84.0005,
+    fuelType: '100LL',
+    ctafFreq: '122.8 MHz',
+    elevationFt: 1911,
+    notes: 'Mountain valley airport — check ridge wind before crossing Blood Mtn.',
+  },
+  {
+    code: 'KCEU',
+    name: 'Oconee County Regional',
+    lat: 34.672,
+    lon: -82.8868,
+    fuelType: '100LL / Self-Serve',
+    ctafFreq: '122.7 MHz',
+    elevationFt: 891,
+    notes: 'Easy Piedmont fuel stop south of Blue Ridge escarpment.',
+  },
+  {
+    code: 'KMRN',
+    name: 'Foothills Regional',
+    lat: 35.8202,
+    lon: -81.6114,
+    fuelType: '100LL',
+    ctafFreq: '122.7 MHz',
+    elevationFt: 1270,
+    notes: 'Clear of Charlotte Class B; good foothills fuel stop.',
+  },
+  {
+    code: 'KSVH',
+    name: 'Statesville Regional',
+    lat: 35.7651,
+    lon: -80.9539,
+    fuelType: '100LL / Self-Serve',
+    ctafFreq: '122.725 MHz',
+    elevationFt: 965,
+    notes: 'Stay north of CLT Class B veil.',
+  },
+  {
+    code: 'KSHD',
+    name: 'Shenandoah Valley',
+    lat: 38.2638,
+    lon: -78.8964,
+    fuelType: '100LL',
+    ctafFreq: '123.0 MHz',
+    elevationFt: 1201,
+    notes: 'Scenic valley corridor away from DC SFRA.',
+  },
+  {
+    code: 'N40',
+    name: 'Sky Manor Airport',
+    lat: 40.5659,
+    lon: -74.9795,
+    fuelType: '100LL / Mogas',
+    ctafFreq: '122.8 MHz',
+    elevationFt: 560,
+    notes: 'Classic VFR light-sport gateway outside NYC Class B.',
+  },
 ];
 
-// Built-in fallback hazard circles (augmented live by FAA ADDS GeoJSON on map)
-export const STARTER_HAZARDS: HazardCircle[] = [
-  { id: 'atl-b', name: 'Atlanta Class B Core', kind: 'CLASS_B', lat: 33.6407, lon: -84.4277, radiusMi: 26 },
-  { id: 'clt-b', name: 'Charlotte Class B Core', kind: 'CLASS_B', lat: 35.2140, lon: -80.9431, radiusMi: 22 },
-  { id: 'dc-sfra', name: 'Washington DC SFRA / Class B', kind: 'CLASS_B', lat: 38.8951, lon: -77.0364, radiusMi: 32 },
-  { id: 'nyc-b', name: 'New York Class B Core', kind: 'CLASS_B', lat: 40.6895, lon: -74.1745, radiusMi: 24 },
-  { id: 'blood-mtn', name: 'Blue Ridge / Blood Mtn Ridge', kind: 'MOUNTAIN_RIDGE', lat: 34.7398, lon: -83.9369, radiusMi: 12, ridgeOrientationDeg: 55 },
-  { id: 'shen-ridge', name: 'Blue Ridge Escarpment (VA)', kind: 'MOUNTAIN_RIDGE', lat: 38.15, lon: -78.75, radiusMi: 18, ridgeOrientationDeg: 40 },
-  { id: 'gvl-town', name: 'Gainesville Congested Area', kind: 'CONGESTED', lat: 34.2979, lon: -83.8241, radiusMi: 4.5 },
-  { id: 'avl-c', name: 'Asheville Class C', kind: 'CLASS_C', lat: 35.4362, lon: -82.5418, radiusMi: 11 },
+export const STARTER_HAZARD_ZONES: HazardZone[] = [
+  {
+    id: 'atl-class-b',
+    name: 'Atlanta Class B Airspace',
+    lat: 33.6407,
+    lon: -84.4277,
+    radiusMiles: 26,
+    kind: 'class_b',
+    floorFt: 'SFC / 2,500',
+    ceilingFt: '12,500 MSL',
+    description: 'Class B Mode C veil — Part 103 prohibited without prior ATC authorization.',
+  },
+  {
+    id: 'gvl-congested',
+    name: 'Gainesville Congested Area',
+    lat: 34.2979,
+    lon: -83.8241,
+    radiusMiles: 4.5,
+    kind: 'congested',
+    floorFt: 'SFC',
+    ceilingFt: '1,500 AGL',
+    description: 'FAA Part 103.15 prohibits ultralight flight over congested city areas.',
+  },
+  {
+    id: 'blood-mtn-rotor',
+    name: 'Blood Mountain Ridge Rotor',
+    lat: 34.7398,
+    lon: -83.9369,
+    radiusMiles: 5.5,
+    kind: 'ridge_rotor',
+    floorFt: 'SFC',
+    ceilingFt: '5,500 MSL',
+    description: '4,458 ft Appalachian ridge — strong updrafts windward and leeward sink in NW wind.',
+  },
+  {
+    id: 'gsp-class-c',
+    name: 'Greenville-Spartanburg Class C',
+    lat: 34.8957,
+    lon: -82.2189,
+    radiusMiles: 10,
+    kind: 'class_c',
+    floorFt: 'SFC / 2,200',
+    ceilingFt: '5,000 MSL',
+    description: 'Class C controlled airspace — two-way radio or prior Part 103 ATC clearance required.',
+  },
+  {
+    id: 'clt-class-b',
+    name: 'Charlotte Class B Airspace',
+    lat: 35.214,
+    lon: -80.9431,
+    radiusMiles: 22,
+    kind: 'class_b',
+    floorFt: 'SFC / 3,000',
+    ceilingFt: '10,000 MSL',
+    description: 'Class B airspace — stay north/west along foothills VFR corridor.',
+  },
 ];
 
 export function haversineMiles(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -55,193 +190,148 @@ export function haversineMiles(lat1: number, lon1: number, lat2: number, lon2: n
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
     Math.sin(dLat / 2) ** 2 +
-    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 export function bearingDegrees(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const y = Math.sin(((lon2 - lon1) * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180);
-  const x =
-    Math.cos((lat1 * Math.PI) / 180) * Math.sin((lat2 * Math.PI) / 180) -
-    Math.sin((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.cos(((lon2 - lon1) * Math.PI) / 180);
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(phi2);
+  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLon);
   return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
 }
 
-export interface PlannedRouteResult {
-  waypoints: [number, number][]; // [lon, lat]
-  totalMiles: number;
-  estimatedHours: number;
-  selectedPitStops: (PitStop & { legMiles: number; clearanceWarning: string | null })[];
-  avoidedHazards: string[];
+export function interpolatePoint(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number,
+  fraction: number
+): [number, number] {
+  const t = Math.max(0, Math.min(1, fraction));
+  return [lat1 + (lat2 - lat1) * t, lon1 + (lon2 - lon1) * t];
 }
 
-// Grid-based A* pathfinder avoiding restricted airspace, congested zones & severe mountain ridges
+function pointToSegmentMiles(
+  pLat: number,
+  pLon: number,
+  aLat: number,
+  aLon: number,
+  bLat: number,
+  bLon: number
+): number {
+  const dx = bLon - aLon;
+  const dy = bLat - aLat;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return haversineMiles(pLat, pLon, aLat, aLon);
+  let t = ((pLon - aLon) * dx + (pLat - aLat) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  const projLat = aLat + t * dy;
+  const projLon = aLon + t * dx;
+  return haversineMiles(pLat, pLon, projLat, projLon);
+}
+
 export function computeSafeVfrRoute(
-  start: [number, number], // [lat, lon]
-  end: [number, number],   // [lat, lon]
-  profile: AircraftProfile,
+  start: [number, number],
+  dest: [number, number],
+  aircraft: AircraftProfile,
   safeRangeMiles: number,
-  avoidMountainRidges: boolean
-): PlannedRouteResult {
-  const avoidControlled =
-    profile.category === 'part103_ultralight' ||
-    profile.category === 'paramotor' ||
-    !profile.hasRadioTransponder;
-  const avoidCongested =
-    profile.category === 'part103_ultralight' || profile.category === 'paramotor';
+  avoidCongested: boolean
+): SafeRouteResult {
+  const avoidedHazards: string[] = [];
+  const waypoints: [number, number][] = [start];
 
-  const pad = 1.2;
-  const minLat = Math.min(start[0], end[0]) - pad;
-  const maxLat = Math.max(start[0], end[0]) + pad;
-  const minLon = Math.min(start[1], end[1]) - pad;
-  const maxLon = Math.max(start[1], end[1]) + pad;
-
-  const cols = 38;
-  const rows = 38;
-  const dLat = (maxLat - minLat) / rows;
-  const dLon = (maxLon - minLon) / cols;
-
-  const toGrid = (lat: number, lon: number): [number, number] => [
-    Math.max(0, Math.min(rows - 1, Math.round((lat - minLat) / dLat))),
-    Math.max(0, Math.min(cols - 1, Math.round((lon - minLon) / dLon))),
-  ];
-  const toCoord = (r: number, c: number): [number, number] => [minLat + r * dLat, minLon + c * dLon];
-
-  const [sr, sc] = toGrid(start[0], start[1]);
-  const [er, ec] = toGrid(end[0], end[1]);
-  const key = (r: number, c: number) => `${r},${c}`;
-
-  const avoidedSet = new Set<string>();
-
-  const cellPenalty = (r: number, c: number): number => {
-    const [lat, lon] = toCoord(r, c);
-    let penalty = 1;
-    for (const h of STARTER_HAZARDS) {
-      const dist = haversineMiles(lat, lon, h.lat, h.lon);
-      if (dist <= h.radiusMi) {
-        if ((h.kind === 'CLASS_B' || h.kind === 'CLASS_C') && avoidControlled) {
-          avoidedSet.add(h.name);
-          return Infinity;
-        }
-        if (h.kind === 'CONGESTED' && avoidCongested) {
-          avoidedSet.add(h.name);
-          penalty += 18;
-        }
-        if (h.kind === 'MOUNTAIN_RIDGE' && avoidMountainRidges) {
-          avoidedSet.add(h.name);
-          penalty += 10;
-        }
-      }
-    }
-    return penalty;
-  };
-
-  const open: [number, number][] = [[sr, sc]];
-  const cameFrom = new Map<string, [number, number]>();
-  const gScore = new Map<string, number>([[key(sr, sc), 0]]);
-  const fScore = new Map<string, number>([[key(sr, sc), Math.hypot(er - sr, ec - sc)]]);
-  const closed = new Set<string>();
-
-  const dirs = [
-    [-1, 0], [1, 0], [0, -1], [0, 1],
-    [-1, -1], [-1, 1], [1, -1], [1, 1],
-  ];
-
-  let reached = false;
-  while (open.length > 0) {
-    open.sort((a, b) => (fScore.get(key(a[0], a[1])) ?? 1e9) - (fScore.get(key(b[0], b[1])) ?? 1e9));
-    const [cr, cc] = open.shift()!;
-    const ck = key(cr, cc);
-    if (cr === er && cc === ec) {
-      reached = true;
-      break;
-    }
-    closed.add(ck);
-
-    for (const [dr, dc] of dirs) {
-      const nr = cr + dr;
-      const nc = cc + dc;
-      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-      const nk = key(nr, nc);
-      if (closed.has(nk)) continue;
-
-      const pen = nr === er && nc === ec ? 1 : cellPenalty(nr, nc);
-      if (!Number.isFinite(pen)) continue;
-
-      const stepCost = Math.hypot(dr, dc) * pen;
-      const tentativeG = (gScore.get(ck) ?? 1e9) + stepCost;
-      if (tentativeG < (gScore.get(nk) ?? 1e9)) {
-        cameFrom.set(nk, [cr, cc]);
-        gScore.set(nk, tentativeG);
-        fScore.set(nk, tentativeG + Math.hypot(er - nr, ec - nc));
-        if (!open.some(([r, c]) => r === nr && c === nc)) {
-          open.push([nr, nc]);
-        }
-      }
+  // Check if direct leg clips a hazard zone and nudge around it
+  for (const hz of STARTER_HAZARD_ZONES) {
+    if (!avoidCongested && hz.kind === 'congested') continue;
+    const dist = pointToSegmentMiles(hz.lat, hz.lon, start[0], start[1], dest[0], dest[1]);
+    const distToStart = haversineMiles(hz.lat, hz.lon, start[0], start[1]);
+    const distToDest = haversineMiles(hz.lat, hz.lon, dest[0], dest[1]);
+    if (dist < hz.radiusMiles && distToStart > hz.radiusMiles && distToDest > hz.radiusMiles) {
+      avoidedHazards.push(hz.name);
+      // Offset waypoint north-west of hazard perimeter
+      const offsetDeg = (hz.radiusMiles + 2.5) / 69;
+      waypoints.push([hz.lat + offsetDeg * 0.75, hz.lon - offsetDeg * 0.65]);
     }
   }
 
-  const rawCoords: [number, number][] = [];
-  if (reached) {
-    let curr: [number, number] | undefined = [er, ec];
-    while (curr) {
-      const [lat, lon] = toCoord(curr[0], curr[1]);
-      rawCoords.push([lon, lat]);
-      curr = cameFrom.get(key(curr[0], curr[1]));
-    }
-    rawCoords.reverse();
-    rawCoords[0] = [start[1], start[0]];
-    rawCoords[rawCoords.length - 1] = [end[1], end[0]];
-  } else {
-    rawCoords.push([start[1], start[0]], [end[1], end[0]]);
-  }
+  waypoints.push(dest);
 
+  // Measure total route distance
   let totalMiles = 0;
-  for (let i = 1; i < rawCoords.length; i++) {
-    totalMiles += haversineMiles(rawCoords[i - 1][1], rawCoords[i - 1][0], rawCoords[i][1], rawCoords[i][0]);
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    totalMiles += haversineMiles(
+      waypoints[i][0],
+      waypoints[i][1],
+      waypoints[i + 1][0],
+      waypoints[i + 1][1]
+    );
   }
 
-  // Automatic Pit-Stop Slicer based on aircraft fuel range
-  const legMax = Math.max(25, safeRangeMiles * 0.85);
-  const selectedPitStops: (PitStop & { legMiles: number; clearanceWarning: string | null })[] = [];
-  let accumMi = 0;
-  const usedCodes = new Set<string>();
+  // Auto-slice fuel pit stops if trip exceeds safe range
+  const selectedPitStops: PitStop[] = [];
+  const maxLeg = Math.max(20, safeRangeMiles * 0.85);
 
-  for (let i = 1; i < rawCoords.length; i++) {
-    accumMi += haversineMiles(rawCoords[i - 1][1], rawCoords[i - 1][0], rawCoords[i][1], rawCoords[i][0]);
-    if (accumMi >= legMax) {
-      const [lon, lat] = rawCoords[i];
-      let best: PitStop | null = null;
-      let bestDist = Infinity;
-      for (const stop of STARTER_PIT_STOPS) {
-        if (usedCodes.has(stop.code)) continue;
-        const d = haversineMiles(lat, lon, stop.lat, stop.lon);
-        if (d < bestDist && d < 95) {
-          bestDist = d;
-          best = stop;
-        }
-      }
-      if (best) {
-        usedCodes.add(best.code);
-        const clearance = checkStripClearance(profile.wingspanFt, best.runwayWidthFt);
-        selectedPitStops.push({
-          ...best,
-          legMiles: Math.round(accumMi),
-          clearanceWarning: clearance.badge,
-        });
-        accumMi = 0;
-      }
+  if (totalMiles > maxLeg) {
+    let cursor = start;
+    const usedCodes = new Set<string>();
+
+    for (let guard = 0; guard < 6; guard++) {
+      const remaining = haversineMiles(cursor[0], cursor[1], dest[0], dest[1]);
+      if (remaining <= maxLeg) break;
+
+      const candidates = STARTER_PIT_STOPS.filter((s) => !usedCodes.has(s.code))
+        .map((s) => {
+          const legDist = haversineMiles(cursor[0], cursor[1], s.lat, s.lon);
+          const toDest = haversineMiles(s.lat, s.lon, dest[0], dest[1]);
+          return { stop: s, legDist, toDest };
+        })
+        .filter((c) => c.legDist <= maxLeg && c.toDest < remaining - 8)
+        .sort((a, b) => a.toDest - b.toDest);
+
+      if (candidates.length === 0) break;
+      const chosen = candidates[0];
+      usedCodes.add(chosen.stop.code);
+      selectedPitStops.push({
+        ...chosen.stop,
+        legMiles: Math.round(chosen.legDist),
+        clearanceWarning:
+          aircraft.category === 'part103' && chosen.stop.code === 'KGVL'
+            ? 'Stay clear of Gainesville congested area south of field.'
+            : undefined,
+      });
+      cursor = [chosen.stop.lat, chosen.stop.lon];
     }
   }
 
-  const cruiseMph = Math.max(15, profile.cruiseSpeedKts * 1.15078);
+  // Rebuild ordered waypoints if pit stops were selected
+  const finalWaypoints: [number, number][] =
+    selectedPitStops.length > 0
+      ? [start, ...selectedPitStops.map((s): [number, number] => [s.lat, s.lon]), dest]
+      : waypoints;
+
+  let finalMiles = 0;
+  for (let i = 0; i < finalWaypoints.length - 1; i++) {
+    finalMiles += haversineMiles(
+      finalWaypoints[i][0],
+      finalWaypoints[i][1],
+      finalWaypoints[i + 1][0],
+      finalWaypoints[i + 1][1]
+    );
+  }
+
+  const speedMph = Math.max(18, aircraft.cruiseSpeedKts * 1.15078);
+  const estimatedHours = Number((finalMiles / speedMph).toFixed(1));
+
   return {
-    waypoints: rawCoords,
-    totalMiles: Math.round(totalMiles),
-    estimatedHours: Number((totalMiles / cruiseMph).toFixed(1)),
+    waypoints: finalWaypoints,
+    totalMiles: Math.round(finalMiles),
+    estimatedHours,
     selectedPitStops,
-    avoidedHazards: Array.from(avoidedSet),
+    avoidedHazards,
   };
 }

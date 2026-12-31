@@ -1,150 +1,276 @@
-import React from 'react';
-import { Cloud, Gauge, Mountain, ShieldAlert, X } from 'lucide-react';
+import { useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  Play,
+  ShieldCheck,
+  Wind,
+  X,
+} from 'lucide-react';
+import {
+  assessMountainWindHazard,
+  computeDensityAltitudeFt,
+  formatDurationCompact,
+  getDaylightStatus,
   type AircraftProfile,
   type WeatherConditions,
-  assessMountainWindHazard,
-  evaluatePreflightRisk,
 } from '../lib/flightPhysics';
 
 interface PreflightModalProps {
   profile: AircraftProfile;
   weather: WeatherConditions;
-  onUpdateWeather: (wx: WeatherConditions) => void;
+  position: [number, number];
+  routeMiles: number;
+  safeRangeMiles: number;
+  onUpdateWeather: (updated: WeatherConditions) => void;
+  onLaunchTravelMode: (startSim: boolean) => void;
   onClose: () => void;
 }
 
-export const PreflightModal: React.FC<PreflightModalProps> = ({
+export function PreflightModal({
   profile,
   weather,
+  position,
+  routeMiles,
+  safeRangeMiles,
   onUpdateWeather,
+  onLaunchTravelMode,
   onClose,
-}) => {
-  const risk = evaluatePreflightRisk(profile, weather);
-  const mtn = assessMountainWindHazard(profile, weather.windSpeedKts, weather.windDirectionDeg, 55, 800);
+}: PreflightModalProps) {
+  const [checks, setChecks] = useState({
+    airspace: false,
+    fuel: false,
+    weather: false,
+  });
 
-  const badgeColor =
-    risk.status === 'NO_GO'
-      ? 'bg-[var(--aviation-red)] text-white'
-      : risk.status === 'CAUTION'
-      ? 'bg-[var(--runway-yellow)] text-[#111317]'
-      : 'bg-[var(--radar-green)] text-white';
+  const densityAlt = computeDensityAltitudeFt(weather.fieldElevationFt, weather.tempC);
+  const mtnHazard = assessMountainWindHazard(
+    profile,
+    weather.windSpeedKts,
+    weather.windDirectionDeg,
+    55,
+    850
+  );
+  const daylight = getDaylightStatus(position[0], position[1], profile.has3miStrobe);
+
+  const windRisk =
+    weather.windSpeedKts > profile.maxSafeWindKts || weather.windGustKts > profile.maxSafeWindKts + 5;
+  const riskLevel =
+    mtnHazard.level === 'SEVERE_ROTOR' || !daylight.isLegalNow
+      ? 'HIGH'
+      : windRisk || mtnHazard.level === 'CAUTION'
+      ? 'MODERATE'
+      : 'LOW';
+
+  const checkedCount = [checks.airspace, checks.fuel, checks.weather].filter(Boolean).length;
+
+  const handleCheckAll = () => {
+    setChecks({ airspace: true, fuel: true, weather: true });
+  };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3">
-      <div className="enamel-plate w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl p-4 space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3">
+      <div className="enamel-plate rounded-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto p-4 space-y-3.5 shadow-2xl">
+        {/* Header */}
         <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)] pb-2">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-5 h-5 text-[var(--tower-teal)]" />
-            <h2 className="font-display text-xl font-bold tracking-wider uppercase">
-              PREFLIGHT WEATHER &amp; RISK METER
-            </h2>
+          <div>
+            <div className="font-display text-base font-bold tracking-widest uppercase flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-[var(--tower-teal)]" />
+              PREFLIGHT RISK CHECK
+            </div>
+            <div className="text-xs opacity-75">
+              Review conditions below, then press the green GO button to launch Travel Mode.
+            </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] cursor-pointer"
+            className="p-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] cursor-pointer"
+            aria-label="Close preflight"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Score Header */}
-        <div className="flex items-center justify-between p-3 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
-          <div>
-            <div className="font-display text-xs font-bold tracking-widest uppercase opacity-75">
-              PREFLIGHT RISK SCORE ({profile.name})
-            </div>
-            <div className="font-mono text-3xl font-bold">{risk.score} / 100</div>
+        {/* Auto Risk Verdict Banner */}
+        <div
+          className={`p-3 rounded-xl border-2 border-[var(--border-bezel)] flex flex-wrap items-center justify-between gap-2 ${
+            riskLevel === 'HIGH'
+              ? 'bg-[var(--aviation-red)] text-white'
+              : riskLevel === 'MODERATE'
+              ? 'bg-[var(--runway-yellow)] text-[#111317]'
+              : 'bg-[var(--radar-green)] text-white'
+          }`}
+        >
+          <div className="flex items-center gap-2 font-display font-bold uppercase tracking-wider text-sm">
+            {riskLevel === 'LOW' ? (
+              <CheckCircle2 className="w-5 h-5" />
+            ) : (
+              <AlertTriangle className="w-5 h-5" />
+            )}
+            PREFLIGHT RISK: {riskLevel}
           </div>
-          <span className={`px-4 py-2 rounded font-display text-lg font-bold tracking-widest uppercase border-2 border-[var(--border-bezel)] ${badgeColor}`}>
-            {risk.status.replace('_', '-')}
-          </span>
-        </div>
-
-        {/* Hidden Atmospheric Killers */}
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="p-2.5 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
-            <Cloud className="w-4 h-4 mx-auto mb-1 text-[var(--tower-teal)]" />
-            <div className="font-display text-[10px] font-bold uppercase opacity-75">EST. CLOUD BASE</div>
-            <div className="font-mono text-sm font-bold">{risk.atmo.estimatedCloudBaseFtAgl} FT</div>
-          </div>
-          <div className="p-2.5 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
-            <Gauge className="w-4 h-4 mx-auto mb-1 text-[var(--tower-teal)]" />
-            <div className="font-display text-[10px] font-bold uppercase opacity-75">DENSITY ALT</div>
-            <div className="font-mono text-sm font-bold">{risk.atmo.densityAltitudeFt} FT</div>
-          </div>
-          <div className="p-2.5 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
-            <ShieldAlert className="w-4 h-4 mx-auto mb-1 text-[var(--tower-teal)]" />
-            <div className="font-display text-[10px] font-bold uppercase opacity-75">CARB ICING</div>
-            <div className="font-mono text-sm font-bold">{risk.atmo.carbIcingRisk}</div>
+          <div className="font-mono text-xs font-bold">
+            DA {densityAlt} FT · {daylight.shortLabel} {formatDurationCompact(daylight.minutesRemaining)}
           </div>
         </div>
 
-        {/* Mountain Ridge Wave Detector */}
-        <div className="p-3 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] space-y-1">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 font-display text-xs font-bold tracking-wider uppercase">
-              <Mountain className="w-4 h-4 text-[var(--tower-teal)]" />
-              NEARBY MOUNTAIN WAVE &amp; ROTOR STATUS
+        {/* Live Weather Inputs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
+            <span className="font-display font-bold uppercase text-[10px] opacity-75 flex items-center gap-1">
+              <Wind className="w-3 h-3" /> Wind (KT)
             </span>
-            <span className="font-mono text-xs font-bold">
-              Cross-Ridge: {mtn.crossRidgeKts} KT ({mtn.level.replace('_', ' ')})
-            </span>
-          </div>
-          <p className="text-xs opacity-90">
-            {mtn.spokenAlert ?? 'Winds are calm or parallel to local ridgelines — minimal mechanical wave risk.'}
-          </p>
-        </div>
-
-        {/* Flagged Reasons */}
-        {risk.reasons.length > 0 && (
-          <ul className="space-y-1 text-xs font-bold list-disc pl-5">
-            {risk.reasons.map((r, i) => (
-              <li key={i}>{r}</li>
-            ))}
-          </ul>
-        )}
-
-        {/* Quick Local Weather Simulator / Override */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-t-2 border-[var(--border-bezel)] pt-3 text-xs">
-          <label className="flex flex-col gap-1 font-bold">
-            <span>Wind (kt)</span>
             <input
               type="number"
+              min={0}
+              max={60}
               value={weather.windSpeedKts}
-              onChange={(e) => onUpdateWeather({ ...weather, windSpeedKts: Number(e.target.value) })}
-              className="px-2 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-mono"
+              onChange={(e) =>
+                onUpdateWeather({ ...weather, windSpeedKts: Number(e.target.value) || 0 })
+              }
+              className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
-          <label className="flex flex-col gap-1 font-bold">
-            <span>Gusts (kt)</span>
+
+          <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
+            <span className="font-display font-bold uppercase text-[10px] opacity-75">
+              Wind Dir (°)
+            </span>
             <input
               type="number"
-              value={weather.windGustKts}
-              onChange={(e) => onUpdateWeather({ ...weather, windGustKts: Number(e.target.value) })}
-              className="px-2 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-mono"
-            />
-          </label>
-          <label className="flex flex-col gap-1 font-bold">
-            <span>Wind Dir (°)</span>
-            <input
-              type="number"
+              min={0}
+              max={360}
               value={weather.windDirectionDeg}
-              onChange={(e) => onUpdateWeather({ ...weather, windDirectionDeg: Number(e.target.value) })}
-              className="px-2 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-mono"
+              onChange={(e) =>
+                onUpdateWeather({ ...weather, windDirectionDeg: Number(e.target.value) % 360 })
+              }
+              className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
-          <label className="flex flex-col gap-1 font-bold">
-            <span>Temp (°C)</span>
+
+          <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
+            <span className="font-display font-bold uppercase text-[10px] opacity-75">
+              Temp (°C)
+            </span>
             <input
               type="number"
+              min={-20}
+              max={50}
               value={weather.tempC}
-              onChange={(e) => onUpdateWeather({ ...weather, tempC: Number(e.target.value) })}
-              className="px-2 py-1 rounded border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-mono"
+              onChange={(e) => onUpdateWeather({ ...weather, tempC: Number(e.target.value) || 0 })}
+              className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
             />
           </label>
+
+          <label className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-lg p-2 text-xs">
+            <span className="font-display font-bold uppercase text-[10px] opacity-75">
+              Vis (SM)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={weather.visibilitySm}
+              onChange={(e) =>
+                onUpdateWeather({ ...weather, visibilitySm: Number(e.target.value) || 1 })
+              }
+              className="mt-1 w-full font-mono font-bold text-sm bg-transparent border-b border-[var(--border-bezel)] focus:outline-none"
+            />
+          </label>
+        </div>
+
+        {/* Step 1: Quick Pilot Safety Checklist */}
+        <div className="bg-[var(--bg-chassis)] border-2 border-[var(--border-bezel)] rounded-xl p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-display text-xs font-bold uppercase tracking-wider">
+              STEP 1 · QUICK PILOT CHECKLIST ({checkedCount}/3)
+            </span>
+            {checkedCount < 3 && (
+              <button
+                type="button"
+                onClick={handleCheckAll}
+                className="text-[11px] font-display font-bold uppercase underline text-[var(--tower-teal)] cursor-pointer"
+              >
+                Check All
+              </button>
+            )}
+          </div>
+
+          <label className="flex items-start gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checks.airspace}
+              onChange={(e) => setChecks((c) => ({ ...c, airspace: e.target.checked }))}
+              className="mt-0.5 accent-[var(--radar-green)] w-4 h-4"
+            />
+            <span>
+              <strong>Airspace &amp; TFRs Verified:</strong> Confirmed official FAA NOTAMs/TFRs and
+              avoidance of blue Class B/C/D rings.
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checks.fuel}
+              onChange={(e) => setChecks((c) => ({ ...c, fuel: e.target.checked }))}
+              className="mt-0.5 accent-[var(--radar-green)] w-4 h-4"
+            />
+            <span>
+              <strong>Fuel &amp; Reserve Ready:</strong> Trip is <strong>{routeMiles} MI</strong>{' '}
+              vs. <strong>{safeRangeMiles} MI</strong> safe range ({profile.reserveMinutes} min reserve).
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checks.weather}
+              onChange={(e) => setChecks((c) => ({ ...c, weather: e.target.checked }))}
+              className="mt-0.5 accent-[var(--radar-green)] w-4 h-4"
+            />
+            <span>
+              <strong>Wind &amp; Daylight Within Minimums:</strong> Winds {weather.windSpeedKts} KT
+              (aircraft limit {profile.maxSafeWindKts} KT); {daylight.label.toLowerCase()}{' '}
+              {formatDurationCompact(daylight.minutesRemaining)}.
+            </span>
+          </label>
+        </div>
+
+        {/* Step 2: Prominent, Unmistakable Working GO Button */}
+        <div className="pt-1 space-y-2">
+          <div className="font-display text-[11px] font-bold uppercase tracking-widest opacity-80">
+            STEP 2 · LAUNCH TRAVEL MODE
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => onLaunchTravelMode(false)}
+              className="w-full py-3 px-4 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--radar-green)] text-white font-display text-base font-bold uppercase tracking-wider shadow-md hover:brightness-110 active:translate-y-0.5 cursor-pointer flex flex-col items-center justify-center"
+            >
+              <span>GO — START TRAVEL MODE</span>
+              <span className="font-mono text-[10px] font-normal opacity-90 normal-case">
+                Locks map follow-cam &amp; live GPS telemetry
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onLaunchTravelMode(true)}
+              className="w-full py-3 px-4 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--runway-yellow)] text-[#111317] font-display text-base font-bold uppercase tracking-wider shadow-md hover:brightness-105 active:translate-y-0.5 cursor-pointer flex flex-col items-center justify-center"
+            >
+              <span className="flex items-center gap-1.5">
+                <Play className="w-4 h-4 fill-current" />
+                GO + TEST SIMULATOR
+              </span>
+              <span className="font-mono text-[10px] font-normal opacity-85 normal-case">
+                Fly route on PC to test map &amp; gauges
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
   );
-};
+}

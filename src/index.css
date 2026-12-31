@@ -118,3 +118,10 @@ html, body, #root {
   transform-origin: center;
   animation: rotorSpin 0.45s linear infinite;
 }
+
+.maplibregl-popup-content {
+  border: 2px solid #1b1f24 !important;
+  border-radius: 8px !important;
+  padding: 8px 10px !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35) !important;
+}
