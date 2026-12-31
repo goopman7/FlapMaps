@@ -72,6 +72,7 @@ import {
 } from './lib/flightLogbook';
 import {
   BACKCOUNTRY_PUBLIC_LZS,
+  CROWDSOURCED_PUBLIC_LZS,
   STARTER_PIT_STOPS,
   type PitStop,
   bearingDegrees,
@@ -88,9 +89,10 @@ import {
 } from './lib/flightRouter';
 import {
   type FeedVerificationStatus,
+  fetchFaaAirportsInBounds,
   fetchLiveAirspaceAndTfrs,
   fetchLiveWeatherAndTerrain,
-  fetchNearbyAirportsNationwide,
+  searchFaaAirportsNationwide,
   formatMagneticVariation,
   trueToMagneticDeg,
 } from './lib/liveFeeds';
@@ -287,6 +289,7 @@ export default function App() {
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
   const [liveTfrs, setLiveTfrs] = useState<GeoJSON.FeatureCollection | null>(null);
   const [discoveredAirports, setDiscoveredAirports] = useState<PitStop[]>([]);
+  const [remoteSearchAirports, setRemoteSearchAirports] = useState<PitStop[]>([]);
   const [feedStatus, setFeedStatus] = useState<FeedVerificationStatus>('UNVERIFIED_OFFLINE');
   const [feedStatusNote, setFeedStatusNote] = useState<string>(
     'Checking live FAA airspace & TFR feeds — do not treat map as all clear.'
@@ -596,14 +599,14 @@ export default function App() {
       setDataFreshness(res.status === 'VERIFIED_LIVE' ? 'FRESH' : 'AGING');
     });
 
-    fetchNearbyAirportsNationwide(lat, lon, 45).then((found) => {
+    fetchFaaAirportsInBounds(lat - 1.1, lon - 1.4, lat + 1.1, lon + 1.4).then((found) => {
       if (cancelled || found.length === 0) return;
       setDiscoveredAirports((prev) => {
         const byCode = new Map<string, PitStop>();
         for (const s of [...prev, ...found]) {
           byCode.set(s.code, s);
         }
-        return Array.from(byCode.values());
+        return Array.from(byCode.values()).slice(-650);
       });
     });
 
@@ -612,7 +615,54 @@ export default function App() {
     };
   }, [position, isOffline]);
 
-  // 3-Tier Landing Pool: Personal Local LZs + Curated Public Strips + Opt-In USFS/BLM Backcountry + Unverified OSM
+  // Stream official FAA public-use US airports whenever the pilot pans/zooms anywhere in the US
+  const handleViewportBoundsChange = useCallback(
+    (minLat: number, minLon: number, maxLat: number, maxLon: number, zoom: number) => {
+      if (isOffline || zoom < 6.4) return;
+      fetchFaaAirportsInBounds(minLat, minLon, maxLat, maxLon).then((found) => {
+        if (found.length === 0) return;
+        setDiscoveredAirports((prev) => {
+          const byCode = new Map<string, PitStop>();
+          for (const s of prev) byCode.set(s.code, s);
+          for (const s of found) byCode.set(s.code, s);
+          const all = Array.from(byCode.values());
+          // Keep RAM lean on mobile: prune farthest entries beyond 650 discovered US airports
+          if (all.length <= 650) return all;
+          const cLat = (minLat + maxLat) / 2;
+          const cLon = (minLon + maxLon) / 2;
+          return all
+            .sort(
+              (a, b) =>
+                haversineMiles(cLat, cLon, a.lat, a.lon) - haversineMiles(cLat, cLon, b.lat, b.lon)
+            )
+            .slice(0, 650);
+        });
+      });
+    },
+    [isOffline]
+  );
+
+  // Live debounced nationwide FAA search when typing any US airport code or town in Departure Board
+  useEffect(() => {
+    const q = airportQuery.trim();
+    if (q.length < 2 || isOffline) {
+      setRemoteSearchAirports([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchFaaAirportsNationwide(q).then((found) => {
+        if (!cancelled) setRemoteSearchAirports(found);
+      });
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [airportQuery, isOffline]);
+
+  // 4-Tier Nationwide Landing Pool:
+  // 1. Personal Local LZs -> 2. Curated + Crowdsourced US Free LZs + Community LZ Pins -> 3. Opt-In Backcountry -> 4. Live FAA Public US Airports
   const mergedAirports = useMemo(() => {
     const byCode = new Map<string, PitStop>();
     for (const s of personalLzs) {
@@ -620,6 +670,35 @@ export default function App() {
     }
     for (const s of STARTER_PIT_STOPS) {
       if (!byCode.has(s.code)) byCode.set(s.code, s);
+    }
+    for (const s of CROWDSOURCED_PUBLIC_LZS) {
+      if (!byCode.has(s.code)) byCode.set(s.code, s);
+    }
+    // Elevate live community-reported "Good Open LZ" pins into routable crowdsourced spots
+    let pinIdx = 1;
+    for (const pin of pins) {
+      if (pin.pin_type !== 'landing_field' || hiddenPinIds.includes(pin.id)) continue;
+      const code = `CLZ${pinIdx++}`;
+      if (!byCode.has(code)) {
+        byCode.set(code, {
+          code,
+          name: `${pin.title} (Community LZ)`,
+          lat: pin.lat,
+          lon: pin.lon,
+          fuelType: 'No fuel on field',
+          ctafFreq: '122.900',
+          elevationFt: weather.fieldElevationFt,
+          runwayLengthFt: 900,
+          surface: 'Open Field',
+          suitableFor: ['part103', 'paramotor', 'helicopter'],
+          isFreeLanding: true,
+          landingFeeNote: 'COMMUNITY PIN — Verify Permission & Obstacles',
+          ultralightFriendly: true,
+          safetyScore: 6,
+          dataSource: 'crowdsourced_public',
+          notes: `${pin.notes} Always confirm landowner permission & inspect for wires/obstacles visually before landing.`,
+        });
+      }
     }
     if (includeBackcountryLzs) {
       for (const s of BACKCOUNTRY_PUBLIC_LZS) {
@@ -637,7 +716,7 @@ export default function App() {
       }
     }
     return Array.from(byCode.values());
-  }, [personalLzs, includeBackcountryLzs, discoveredAirports]);
+  }, [personalLzs, includeBackcountryLzs, discoveredAirports, pins, hiddenPinIds, weather.fieldElevationFt]);
 
   const visiblePins = useMemo(
     () => pins.filter((p) => !hiddenPinIds.includes(p.id)),
@@ -2006,7 +2085,7 @@ export default function App() {
             lat: position[0],
             lon: position[1],
             aircraft_name: aircraft.name,
-            app_version: 'v12',
+            app_version: 'v13',
           });
         } catch {
           // Table may not be initialized yet
@@ -2063,10 +2142,17 @@ export default function App() {
   const filteredAirports = useMemo(() => {
     const q = airportQuery.trim().toLowerCase();
     if (!q) return [];
-    return mergedAirports
-      .filter((s) => s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [airportQuery, mergedAirports]);
+    const byCode = new Map<string, PitStop>();
+    for (const s of mergedAirports) {
+      if (s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) {
+        byCode.set(s.code, s);
+      }
+    }
+    for (const s of remoteSearchAirports) {
+      if (!byCode.has(s.code)) byCode.set(s.code, s);
+    }
+    return Array.from(byCode.values()).slice(0, 8);
+  }, [airportQuery, mergedAirports, remoteSearchAirports]);
 
   const availablePitStopOptions = useMemo(
     () =>
@@ -2492,6 +2578,7 @@ export default function App() {
             onSetLegendOpen={setLegendOpen}
             onSetPitstopSheetOpen={setPitstopSheetOpen}
             onSetReportSheetOpen={setReportSheetOpen}
+            onViewportBoundsChange={handleViewportBoundsChange}
           />
 
           {/* Integrated Translucent Telemetry Cubes Floating Along Left & Right Edges of the Map */}

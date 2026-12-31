@@ -387,3 +387,244 @@ export async function fetchNearbyAirportsNationwide(
     return [];
   }
 }
+
+const FAA_AIRPORTS_QUERY_URL =
+  'https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/US_Airport/FeatureServer/0/query';
+
+// In-memory spatial tile cache so panning back over loaded regions costs 0 network calls
+const faaTileCache = new Map<string, PitStop[]>();
+const faaSearchCache = new Map<string, PitStop[]>();
+
+function parseFaaAirportFeature(feat: {
+  attributes?: Record<string, unknown>;
+  properties?: Record<string, unknown>;
+  geometry?: { x?: number; y?: number; coordinates?: [number, number] };
+}): PitStop | null {
+  const attrs = feat.attributes ?? feat.properties ?? {};
+  const geom = feat.geometry;
+  const lon =
+    typeof geom?.x === 'number'
+      ? geom.x
+      : Array.isArray(geom?.coordinates)
+      ? geom.coordinates[0]
+      : undefined;
+  const lat =
+    typeof geom?.y === 'number'
+      ? geom.y
+      : Array.isArray(geom?.coordinates)
+      ? geom.coordinates[1]
+      : undefined;
+  if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return null;
+  }
+
+  // Strictly exclude private-use & military fields so pilots aren't routed to private property
+  const privRaw = attrs.PRIVATEUSE ?? attrs.PRIVATE_USE ?? attrs.USE_TYPE ?? '';
+  const privStr = String(privRaw).trim().toUpperCase();
+  if (privStr === '1' || privStr === 'Y' || privStr === 'YES' || privStr === 'PR' || privStr === 'PRIVATE') {
+    return null;
+  }
+  const milStr = String(attrs.MIL_CODE ?? attrs.OWNERSHIP ?? '').trim().toUpperCase();
+  if (milStr === 'MIL' || milStr === 'MA' || milStr === 'MN' || milStr === 'MR' || milStr.includes('MILITARY')) {
+    return null;
+  }
+
+  const rawCode = String(
+    attrs.ICAO_ID || attrs.IDENT || attrs.FAA_ID || attrs.LOC_ID || ''
+  )
+    .trim()
+    .toUpperCase();
+  const rawName = String(attrs.NAME || attrs.FAC_NAME || '').trim();
+  if (!rawCode || !rawName) return null;
+
+  const typeStr = String(attrs.TYPE_CODE || attrs.FACILITY || attrs.SITE_TYPE || 'AIRPORT')
+    .trim()
+    .toUpperCase();
+  const city = String(attrs.SERVCITY || attrs.CITY || '').trim();
+  const state = String(attrs.STATE || attrs.STATE_POST || '').trim();
+
+  const isHeliport = typeStr.includes('HELI') || typeStr === 'HP';
+  const isSeaplane = typeStr.includes('SEA') || typeStr === 'SP';
+  const isUltralight = typeStr.includes('ULTRA') || typeStr === 'UL';
+  const isGlider = typeStr.includes('GLID') || typeStr === 'GL';
+  if (isSeaplane) return null;
+
+  const nameLower = rawName.toLowerCase();
+  const isMajorIntl =
+    nameLower.includes('international') ||
+    nameLower.includes('intl') ||
+    nameLower.includes('afb') ||
+    nameLower.includes('nas ');
+
+  const elevNum = Number(attrs.ELEVATION ?? attrs.ELEV_FEET ?? attrs.ELEV);
+  const elevationFt = Number.isFinite(elevNum) ? Math.round(elevNum) : 850;
+
+  const surface: PitStop['surface'] = isHeliport
+    ? 'Helipad / Turf'
+    : isUltralight || isGlider || nameLower.includes('turf') || nameLower.includes('grass')
+    ? 'Turf / Grass'
+    : 'Paved';
+
+  const suitableFor: PitStop['suitableFor'] = isHeliport
+    ? ['helicopter']
+    : isUltralight || isGlider
+    ? ['part103', 'paramotor', 'helicopter', 'trike']
+    : isMajorIntl
+    ? ['helicopter', 'trike', 'lsa']
+    : ['part103', 'paramotor', 'helicopter', 'trike', 'lsa'];
+
+  const locationSuffix = city && state ? ` (${city}, ${state})` : state ? ` (${state})` : '';
+
+  return {
+    code: rawCode,
+    name: `${rawName}${locationSuffix}`,
+    lat: Number(lat.toFixed(5)),
+    lon: Number(lon.toFixed(5)),
+    fuelType: isHeliport || isUltralight ? 'Verify fuel (Chart Supp)' : '100LL / Verify Chart Supp',
+    ctafFreq: 'Verify CTAF / Chart Supp',
+    elevationFt,
+    runwayLengthFt: isHeliport ? 150 : isUltralight ? 1500 : 3400,
+    surface,
+    suitableFor,
+    isFreeLanding: !isMajorIntl && !isHeliport,
+    landingFeeNote: isMajorIntl
+      ? 'FAA PUBLIC (Class B/C/D) — Check Fees & ATC'
+      : isUltralight
+      ? 'FAA PUBLIC ULTRALIGHT — Verify NOTAMs'
+      : 'FAA PUBLIC-USE — Verify Chart Supp & NOTAMs',
+    ultralightFriendly: !isMajorIntl && !isHeliport,
+    safetyScore: isMajorIntl ? 6 : 8,
+    dataSource: 'faa_public',
+    notes: `Official FAA public-use ${typeStr.toLowerCase()}. Verify current CTAF, runway surface, & NOTAMs before landing.`,
+  };
+}
+
+/**
+ * Fetches official FAA public-use US airports within the current map viewport (with tile caching).
+ * Falls back to OpenStreetMap Overpass if the FAA ArcGIS service is temporarily unavailable.
+ */
+export async function fetchFaaAirportsInBounds(
+  minLat: number,
+  minLon: number,
+  maxLat: number,
+  maxLon: number
+): Promise<PitStop[]> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  const tileKey = `${Math.floor(minLat / 0.75)}_${Math.floor(minLon / 0.75)}_${Math.ceil(
+    maxLat / 0.75
+  )}_${Math.ceil(maxLon / 0.75)}`;
+  const cached = faaTileCache.get(tileKey);
+  if (cached) return cached;
+
+  const centerLat = (minLat + maxLat) / 2;
+  const centerLon = (minLon + maxLon) / 2;
+  const halfLat = Math.min(1.6, Math.max(0.35, (maxLat - minLat) / 2));
+  const halfLon = Math.min(2.1, Math.max(0.45, (maxLon - minLon) / 2));
+
+  const qMinLon = (centerLon - halfLon).toFixed(4);
+  const qMinLat = (centerLat - halfLat).toFixed(4);
+  const qMaxLon = (centerLon + halfLon).toFixed(4);
+  const qMaxLat = (centerLat + halfLat).toFixed(4);
+
+  const params = new URLSearchParams({
+    where: "(PRIVATEUSE IS NULL OR PRIVATEUSE = 0) AND (MIL_CODE IS NULL OR MIL_CODE <> 'MIL')",
+    geometry: `${qMinLon},${qMinLat},${qMaxLon},${qMaxLat}`,
+    geometryType: 'esriGeometryEnvelope',
+    inSR: '4326',
+    spatialRel: 'esriSpatialRelIntersects',
+    outFields: 'IDENT,ICAO_ID,NAME,TYPE_CODE,ELEVATION,SERVCITY,STATE,PRIVATEUSE,MIL_CODE',
+    outSR: '4326',
+    resultRecordCount: '180',
+    f: 'json',
+  });
+
+  try {
+    const json = (await fetchJsonWithTimeout(
+      `${FAA_AIRPORTS_QUERY_URL}?${params.toString()}`,
+      6500
+    )) as {
+      features?: Array<{
+        attributes?: Record<string, unknown>;
+        geometry?: { x?: number; y?: number };
+      }>;
+    };
+
+    const stops: PitStop[] = [];
+    const seen = new Set<string>();
+    for (const feat of json?.features ?? []) {
+      const parsed = parseFaaAirportFeature(feat);
+      if (parsed && !seen.has(parsed.code)) {
+        seen.add(parsed.code);
+        stops.push(parsed);
+      }
+    }
+
+    if (stops.length > 0) {
+      if (faaTileCache.size > 40) {
+        const oldestKey = faaTileCache.keys().next().value;
+        if (oldestKey) faaTileCache.delete(oldestKey);
+      }
+      faaTileCache.set(tileKey, stops);
+      return stops;
+    }
+  } catch {
+    // Fall through to OSM backup below
+  }
+
+  return fetchNearbyAirportsNationwide(centerLat, centerLon, 45);
+}
+
+/**
+ * Nationwide live FAA airport search by ICAO/FAA code, airport name, or city.
+ */
+export async function searchFaaAirportsNationwide(queryText: string): Promise<PitStop[]> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+  const cleaned = queryText.trim().toUpperCase().replace(/[^A-Z0-9 -]/g, '');
+  if (cleaned.length < 2) return [];
+
+  const cached = faaSearchCache.get(cleaned);
+  if (cached) return cached;
+
+  const safeSql = cleaned.replace(/'/g, "''");
+  const where = `(UPPER(IDENT) LIKE '%${safeSql}%' OR UPPER(ICAO_ID) LIKE '%${safeSql}%' OR UPPER(NAME) LIKE '%${safeSql}%' OR UPPER(SERVCITY) LIKE '%${safeSql}%') AND (PRIVATEUSE IS NULL OR PRIVATEUSE = 0)`;
+
+  const params = new URLSearchParams({
+    where,
+    outFields: 'IDENT,ICAO_ID,NAME,TYPE_CODE,ELEVATION,SERVCITY,STATE,PRIVATEUSE,MIL_CODE',
+    outSR: '4326',
+    resultRecordCount: '12',
+    f: 'json',
+  });
+
+  try {
+    const json = (await fetchJsonWithTimeout(
+      `${FAA_AIRPORTS_QUERY_URL}?${params.toString()}`,
+      5000
+    )) as {
+      features?: Array<{
+        attributes?: Record<string, unknown>;
+        geometry?: { x?: number; y?: number };
+      }>;
+    };
+
+    const stops: PitStop[] = [];
+    const seen = new Set<string>();
+    for (const feat of json?.features ?? []) {
+      const parsed = parseFaaAirportFeature(feat);
+      if (parsed && !seen.has(parsed.code)) {
+        seen.add(parsed.code);
+        stops.push(parsed);
+      }
+    }
+
+    if (faaSearchCache.size > 30) {
+      const oldestKey = faaSearchCache.keys().next().value;
+      if (oldestKey) faaSearchCache.delete(oldestKey);
+    }
+    faaSearchCache.set(cleaned, stops);
+    return stops;
+  } catch {
+    return [];
+  }
+}

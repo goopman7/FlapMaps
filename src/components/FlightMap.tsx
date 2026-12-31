@@ -127,10 +127,18 @@ interface FlightMapProps {
   onSetLegendOpen: (open: boolean) => void;
   onSetPitstopSheetOpen: (open: boolean) => void;
   onSetReportSheetOpen: (open: boolean) => void;
+  onViewportBoundsChange: (
+    minLat: number,
+    minLon: number,
+    maxLat: number,
+    maxLon: number,
+    zoom: number
+  ) => void;
 }
 
 const OWN_LAYER_PREFIXES = [
   'satellite-',
+  'airports-',
   'hazard-',
   'live-',
   'vfr-',
@@ -295,6 +303,7 @@ export function FlightMap({
   onSetLegendOpen,
   onSetPitstopSheetOpen,
   onSetReportSheetOpen,
+  onViewportBoundsChange,
 }: FlightMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -316,7 +325,11 @@ export function FlightMap({
     null
   );
 
-  const airportMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const airportsRef = useRef<PitStop[]>(airports);
+  const manualPitStopCodesRef = useRef<string[]>(manualPitStopCodes);
+  const onViewportBoundsChangeRef = useRef(onViewportBoundsChange);
+  const viewportDebounceRef = useRef<number | null>(null);
+  const activeAirportPopupRef = useRef<maplibregl.Popup | null>(null);
   const pinMarkersRef = useRef<maplibregl.Marker[]>([]);
   const flightModeRef = useRef<FlightMode>(flightMode);
   const prevFlightModeRef = useRef<FlightMode>(flightMode);
@@ -341,6 +354,9 @@ export function FlightMap({
 
   flightModeRef.current = flightMode;
   aircraftRef.current = aircraft;
+  airportsRef.current = airports;
+  manualPitStopCodesRef.current = manualPitStopCodes;
+  onViewportBoundsChangeRef.current = onViewportBoundsChange;
   avoidControlledRef.current = avoidControlledAirspace;
   themeRef.current = theme;
   nightHcRef.current = nightHighContrast;
@@ -416,7 +432,108 @@ export function FlightMap({
       setIsFollowing(false);
     });
 
+    // Debounced viewport-driven FAA airport streaming ("search as you pan" anywhere in the US)
+    const notifyViewport = () => {
+      if (viewportDebounceRef.current) {
+        window.clearTimeout(viewportDebounceRef.current);
+      }
+      viewportDebounceRef.current = window.setTimeout(() => {
+        const b = map.getBounds();
+        if (!b) return;
+        onViewportBoundsChangeRef.current(
+          b.getSouth(),
+          b.getWest(),
+          b.getNorth(),
+          b.getEast(),
+          map.getZoom()
+        );
+      }, 420);
+    };
+    map.on('moveend', notifyViewport);
+    map.once('load', notifyViewport);
+
+    // Helper to lazily build a single interactive airport popup on click (60 FPS optimization!)
+    const openAirportPopup = (stop: PitStop) => {
+      activeAirportPopupRef.current?.remove();
+      const isPitStop = manualPitStopCodesRef.current.includes(stop.code);
+      const fitsCraft = isLandingSpotSuitableForCraft(stop, aircraftRef.current);
+      const isUnverified = stop.dataSource === 'osm_unverified';
+      const isCrowdsourced = stop.dataSource === 'crowdsourced_public';
+      const isFaa = stop.dataSource === 'faa_public';
+
+      const badgeBg = isUnverified
+        ? '#d97706'
+        : isCrowdsourced
+        ? '#0d9488'
+        : isFaa
+        ? '#0284c7'
+        : stop.isFreeLanding
+        ? '#16803c'
+        : '#d97706';
+
+      const popupContent = document.createElement('div');
+      popupContent.style.fontFamily = 'monospace';
+      popupContent.style.fontSize = '12px';
+      popupContent.innerHTML = `
+        <div style="font-weight:700;">${escapeHtml(stop.code)} — ${escapeHtml(stop.name)}</div>
+        <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;">
+          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${badgeBg}; color:#fff;">
+            ${escapeHtml(stop.landingFeeNote)}
+          </span>
+          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${fitsCraft ? '#0e5a6d' : '#b91c1c'}; color:#fff;">
+            ${fitsCraft ? 'FITS CRAFT' : 'CHECK CRAFT FIT'}
+          </span>
+        </div>
+        <div style="font-size:11px; margin-top:4px;">Surface: ${escapeHtml(stop.surface)} (${stop.runwayLengthFt} ft) · Elev: ${stop.elevationFt} ft</div>
+        <div style="font-size:11px;">CTAF: <strong>${escapeHtml(stop.ctafFreq)}</strong> · Fuel: ${escapeHtml(stop.fuelType)}</div>
+        <div style="font-size:11px; margin-top:4px; opacity:0.85;">${escapeHtml(stop.notes)}</div>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:7px;">
+          <button type="button" class="fly-here-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:#16803c; color:#fff; font-weight:700; font-size:11px; cursor:pointer;">
+            SET AS DESTINATION
+          </button>
+          <button type="button" class="pitstop-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:${isPitStop ? '#d9381e' : '#f5b700'}; color:${isPitStop ? '#fff' : '#111317'}; font-weight:700; font-size:11px; cursor:pointer;">
+            ${isPitStop ? 'REMOVE FUEL PITSTOP' : '+ ADD OPTIONAL FUEL PITSTOP'}
+          </button>
+        </div>
+      `;
+
+      const popup = new maplibregl.Popup({ offset: 12, maxWidth: '275px' })
+        .setLngLat([stop.lon, stop.lat])
+        .setDOMContent(popupContent)
+        .addTo(map);
+      activeAirportPopupRef.current = popup;
+
+      const flyBtn = popupContent.querySelector('.fly-here-btn') as HTMLButtonElement | null;
+      const pitBtn = popupContent.querySelector('.pitstop-btn') as HTMLButtonElement | null;
+      flyBtn?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onAirportSelectRef.current(stop);
+        popup.remove();
+      });
+      pitBtn?.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        onTogglePitStopRef.current(stop);
+        popup.remove();
+      });
+    };
+
     map.on('click', (e) => {
+      // 0. Check GPU WebGL airport markers first (works in both Planning & Travel mode!)
+      const airportLayers = ['airports-label', 'airports-circle'].filter((id) =>
+        Boolean(map.getLayer(id))
+      );
+      if (airportLayers.length > 0) {
+        const airportHits = map.queryRenderedFeatures(e.point, { layers: airportLayers });
+        if (airportHits.length > 0) {
+          const hitCode = String(airportHits[0].properties?.code ?? '');
+          const stop = airportsRef.current.find((a) => a.code === hitCode);
+          if (stop) {
+            openAirportPopup(stop);
+            return;
+          }
+        }
+      }
+
       if (flightModeRef.current === 'travel') return;
 
       // 1. Check live TFR polygon clicks first
@@ -499,8 +616,11 @@ export function FlightMap({
     return () => {
       planeMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
-      airportMarkersRef.current.forEach((m) => m.remove());
       pinMarkersRef.current.forEach((m) => m.remove());
+      if (viewportDebounceRef.current) {
+        window.clearTimeout(viewportDebounceRef.current);
+      }
+      activeAirportPopupRef.current?.remove();
       map.remove();
       mapRef.current = null;
       planeMarkerRef.current = null;
@@ -852,113 +972,129 @@ export function FlightMap({
     }
   }, [styleVersion, divertTarget, position, isNightHc]);
 
-  // Render Airport / Landing Zone ICAO Badges (XSS-safe + Night High-Contrast glow + Unverified OSM warning)
+  // Render ALL Airports / Landing Zones via Single GPU WebGL Layer (60 FPS for 650+ nationwide strips!)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !styleReadyRef.current) return;
 
     const manualSet = new Set(manualPitStopCodes);
 
-    airportMarkersRef.current.forEach((m) => m.remove());
-    airportMarkersRef.current = airports.map((stop) => {
+    const features: GeoJSON.Feature<GeoJSON.Point>[] = airports.map((stop) => {
       const isPitStop = manualSet.has(stop.code);
       const fitsCraft = isLandingSpotSuitableForCraft(stop, aircraft);
-      const isUnverified = stop.dataSource === 'osm_unverified';
-      const isPersonal = stop.dataSource === 'personal_lz';
-      const isBackcountry = stop.dataSource === 'backcountry_public';
+      const ds = stop.dataSource ?? 'curated';
 
-      const borderCol = isPitStop
+      const color = isPitStop
         ? '#38bdf8'
-        : isPersonal
+        : ds === 'personal_lz'
         ? '#c084fc'
-        : isBackcountry
+        : ds === 'backcountry_public'
         ? '#fb923c'
-        : isUnverified
+        : ds === 'crowdsourced_public'
+        ? '#14b8a6'
+        : ds === 'faa_public'
+        ? '#38bdf8'
+        : ds === 'osm_unverified'
         ? '#fbbf24'
         : stop.isFreeLanding
-        ? isNightHc
-          ? '#4ade80'
-          : '#22c55e'
+        ? '#22c55e'
         : '#f5b700';
 
-      const bgCol = isPitStop
-        ? '#0e5a6d'
-        : isPersonal
-        ? '#4c1d95'
-        : isBackcountry
-        ? '#451a03'
-        : isNightHc
-        ? '#0b1220'
-        : '#111418';
-      const glow = isNightHc || satelliteMap
-        ? `0 0 8px ${borderCol}99, 0 2px 6px rgba(0,0,0,0.9)`
-        : '0 2px 5px rgba(0,0,0,0.65)';
+      const prefix = isPitStop
+        ? '⛽ '
+        : ds === 'personal_lz'
+        ? '★ '
+        : ds === 'backcountry_public'
+        ? '⛰ '
+        : ds === 'crowdsourced_public'
+        ? '✦ '
+        : '';
 
-      const prefix = isPitStop ? '⛽ ' : isPersonal ? '★ ' : isBackcountry ? '⛰ ' : '';
-      const el = document.createElement('div');
-      el.style.cursor = 'pointer';
-      el.innerHTML = `
-        <div style="background:${bgCol}; color:#ffffff; border:${isNightHc || satelliteMap ? '2px' : '1.5px'} solid ${borderCol};
-                    font:700 10px/1 'B612 Mono', monospace; padding:3px 5px; border-radius:4px;
-                    box-shadow:${glow}; letter-spacing:0.04em; opacity:${fitsCraft ? '1' : '0.78'};">
-          ${prefix}${escapeHtml(stop.code)}${isUnverified ? '?' : ''}
-        </div>
-      `;
+      const priority =
+        isPitStop || ds === 'personal_lz'
+          ? 1
+          : ds === 'curated' || ds === 'crowdsourced_public' || ds === 'backcountry_public'
+          ? 2
+          : fitsCraft
+          ? 3
+          : 4;
 
-      const popupContent = document.createElement('div');
-      popupContent.style.fontFamily = 'monospace';
-      popupContent.style.fontSize = '12px';
-      popupContent.innerHTML = `
-        <div style="font-weight:700;">${escapeHtml(stop.code)} — ${escapeHtml(stop.name)}</div>
-        <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:3px;">
-          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${
-            isUnverified ? '#d97706' : stop.isFreeLanding ? '#16803c' : '#d97706'
-          }; color:#fff;">
-            ${escapeHtml(stop.landingFeeNote)}
-          </span>
-          <span style="padding:1px 5px; border-radius:3px; font-size:10px; font-weight:700; background:${fitsCraft ? '#0e5a6d' : '#b91c1c'}; color:#fff;">
-            ${fitsCraft ? 'FITS CRAFT' : 'CHECK CRAFT FIT'}
-          </span>
-        </div>
-        <div style="font-size:11px; margin-top:4px;">Surface: ${escapeHtml(stop.surface)} (${stop.runwayLengthFt} ft) · Elev: ${stop.elevationFt} ft</div>
-        <div style="font-size:11px;">CTAF: <strong>${escapeHtml(stop.ctafFreq)}</strong> · Fuel: ${escapeHtml(stop.fuelType)}</div>
-        <div style="font-size:11px; margin-top:4px; opacity:0.85;">${escapeHtml(stop.notes)}</div>
-        <div style="display:flex; flex-direction:column; gap:5px; margin-top:7px;">
-          <button type="button" class="fly-here-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:#16803c; color:#fff; font-weight:700; font-size:11px; cursor:pointer;">
-            SET AS DESTINATION
-          </button>
-          <button type="button" class="pitstop-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:${isPitStop ? '#d9381e' : '#f5b700'}; color:${isPitStop ? '#fff' : '#111317'}; font-weight:700; font-size:11px; cursor:pointer;">
-            ${isPitStop ? 'REMOVE FUEL PITSTOP' : '+ ADD OPTIONAL FUEL PITSTOP'}
-          </button>
-        </div>
-      `;
-
-      const popup = new maplibregl.Popup({ offset: 14, maxWidth: '270px' }).setDOMContent(
-        popupContent
-      );
-
-      const flyBtn = popupContent.querySelector('.fly-here-btn') as HTMLButtonElement | null;
-      if (flyBtn) {
-        flyBtn.addEventListener('click', () => {
-          onAirportSelectRef.current(stop);
-          popup.remove();
-        });
-      }
-
-      const pitBtn = popupContent.querySelector('.pitstop-btn') as HTMLButtonElement | null;
-      if (pitBtn) {
-        pitBtn.addEventListener('click', () => {
-          onTogglePitStopRef.current(stop);
-          popup.remove();
-        });
-      }
-
-      return new maplibregl.Marker({ element: el })
-        .setLngLat([stop.lon, stop.lat])
-        .setPopup(popup)
-        .addTo(map);
+      return {
+        type: 'Feature',
+        properties: {
+          code: stop.code,
+          label: `${prefix}${stop.code}${ds === 'osm_unverified' ? '?' : ''}`,
+          color,
+          priority,
+          opacity: fitsCraft ? 1 : 0.72,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [stop.lon, stop.lat],
+        },
+      };
     });
-  }, [styleVersion, manualPitStopCodes, aircraft, airports, isNightHc, satelliteMap]);
+
+    const fc: GeoJSON.FeatureCollection = {
+      type: 'FeatureCollection',
+      features,
+    };
+
+    const existing = map.getSource('airports-src') as maplibregl.GeoJSONSource | undefined;
+    if (existing) {
+      existing.setData(fc);
+    } else {
+      map.addSource('airports-src', { type: 'geojson', data: fc });
+      map.addLayer({
+        id: 'airports-circle',
+        type: 'circle',
+        source: 'airports-src',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3.5, 8, 5.5, 11, 7],
+          'circle-color': ['get', 'color'],
+          'circle-stroke-color': '#0b1220',
+          'circle-stroke-width': isNightHc || satelliteMap ? 2 : 1.5,
+          'circle-opacity': ['get', 'opacity'],
+        },
+      });
+      map.addLayer({
+        id: 'airports-label',
+        type: 'symbol',
+        source: 'airports-src',
+        minzoom: 6.2,
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Bold', 'Open Sans Bold', 'Arial Unicode MS Bold'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 6.5, 9.5, 9.5, 11, 12, 12],
+          'text-offset': [0, 1.15],
+          'text-anchor': 'top',
+          'symbol-sort-key': ['get', 'priority'],
+          'text-allow-overlap': false,
+          'text-ignore-placement': false,
+          'text-padding': 2,
+        },
+        paint: {
+          'text-color': '#ffffff',
+          'text-halo-color': '#0b1220',
+          'text-halo-width': 2.2,
+          'text-opacity': ['get', 'opacity'],
+        },
+      });
+
+      map.on('mouseenter', 'airports-circle', () => {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'airports-circle', () => {
+        map.getCanvas().style.cursor = '';
+      });
+      map.on('mouseenter', 'airports-label', () => {
+        map.getCanvas().style.cursor = 'pointer';
+      });
+      map.on('mouseleave', 'airports-label', () => {
+        map.getCanvas().style.cursor = '';
+      });
+    }
+  }, [styleVersion, airports, manualPitStopCodes, aircraft, isNightHc, satelliteMap]);
 
   // Render Live Pilot Report Pins (XSS-safe HTML escaping + high-contrast night glow)
   useEffect(() => {
@@ -1490,7 +1626,19 @@ export function FlightMap({
                 <span className="px-1 py-0.5 rounded bg-[#0b1220] text-white border border-[#4ade80] font-mono text-[9px] font-bold shrink-0">
                   KAJR
                 </span>
-                <span><strong>Green-Rim ICAO:</strong> Verified FREE LZ (? = unverified OSM)</span>
+                <span><strong>Green Dot / ICAO:</strong> Curated FREE LZ</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-1 py-0.5 rounded bg-[#0c4a6e] text-white border border-[#38bdf8] font-mono text-[9px] font-bold shrink-0">
+                  KOSH
+                </span>
+                <span><strong>Sky-Blue Dot:</strong> Official FAA Public-Use US Airports (auto-loads as you pan)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-1 py-0.5 rounded bg-[#134e4a] text-white border border-[#14b8a6] font-mono text-[9px] font-bold shrink-0">
+                  ✦ 1B2
+                </span>
+                <span><strong>Teal Badge:</strong> Crowdsourced Pilot-Recommended Grass Strips &amp; Free LZs</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="px-1 py-0.5 rounded bg-[#4c1d95] text-white border border-[#c084fc] font-mono text-[9px] font-bold shrink-0">
