@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flapmaps-shell-v8';
+const CACHE_NAME = 'flapmaps-shell-v14';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',
@@ -37,7 +37,10 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') ||
     url.hostname.includes('supabase.co') ||
     url.hostname.includes('open-meteo.com') ||
-    url.hostname.includes('overpass-api.de')
+    url.hostname.includes('overpass-api.de') ||
+    url.hostname.includes('arcgis.com') ||
+    url.hostname.includes('photon.komoot.io') ||
+    url.hostname.includes('nominatim.openstreetmap.org')
   ) {
     return;
   }

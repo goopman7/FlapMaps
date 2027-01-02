@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -26,8 +26,10 @@ import { EmergencyDivertModal } from './components/EmergencyDivertModal';
 import {
   FlightMap,
   type CommunityPin,
+  type MapFocusRequest,
   type MapToastAlert,
   type PilotReportType,
+  type SearchedDestinationTarget,
 } from './components/FlightMap';
 import { FuelCalibrationModal } from './components/FuelCalibrationModal';
 import { HangarModal } from './components/HangarModal';
@@ -92,6 +94,9 @@ import {
   fetchFaaAirportsInBounds,
   fetchLiveAirspaceAndTfrs,
   fetchLiveWeatherAndTerrain,
+  fetchNearbyAirportsNationwide,
+  geocodePlaceDestination,
+  parseDestinationCoordinates,
   searchFaaAirportsNationwide,
   formatMagneticVariation,
   trueToMagneticDeg,
@@ -157,6 +162,10 @@ export default function App() {
   const [hudVisible, setHudVisible] = useState(true);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
+  const [searchSheetOpen, setSearchSheetOpen] = useState(false);
+  const [searchedTarget, setSearchedTarget] = useState<SearchedDestinationTarget | null>(null);
+  const [mapFocusRequest, setMapFocusRequest] = useState<MapFocusRequest | null>(null);
+  const [boardSearchBusy, setBoardSearchBusy] = useState(false);
   const [pitstopSheetOpen, setPitstopSheetOpen] = useState(false);
   const [reportSheetOpen, setReportSheetOpen] = useState(false);
   const [proLayer, setProLayer] = useState(false);
@@ -1264,6 +1273,7 @@ export default function App() {
         mergedAirports
       );
       const targetCoords: [number, number] = [snap.lat, snap.lon];
+      setSearchedTarget(null);
       setDestination(targetCoords);
       setSnappedLandingZone(snap.landingZone);
 
@@ -1331,9 +1341,11 @@ export default function App() {
       setActiveRemainingMiles(null);
 
       const coords: [number, number] = [stop.lat, stop.lon];
+      setSearchedTarget(null);
       setDestination(coords);
       setSnappedLandingZone(stop);
       setAirportQuery('');
+      setMapFocusRequest({ lat: stop.lat, lon: stop.lon, zoom: 11, nonce: Date.now() });
       // Remove from manual pitstops if it just became the final destination
       setManualPitStops((prev) => prev.filter((p) => p.code !== stop.code));
 
@@ -1377,6 +1389,392 @@ export default function App() {
       fuelCalc.safeRangeMiles,
       effectiveAvoidControlled,
       manualPitStops,
+      showTimedMapToast,
+    ]
+  );
+
+
+  // Universal Destination Search Resolver:
+  // ALWAYS snaps any address, landmark, or raw GPS input to the nearest compatible airport or landing zone
+  // (even when manual tap Auto-Snap is toggled OFF in Settings).
+  const handleResolveSearchedDestination = useCallback(
+    async (
+      rawLat: number,
+      rawLon: number,
+      queryLabel: string,
+      source: 'place' | 'gps',
+      flyNow: boolean
+    ) => {
+      // 1. Fetch live FAA / OSM public airports around the searched coordinates so nationwide lookups always find real nearby fields
+      let fetchedNearby: PitStop[] = [];
+      if (!isOffline) {
+        try {
+          fetchedNearby = await fetchFaaAirportsInBounds(
+            rawLat - 1.1,
+            rawLon - 1.4,
+            rawLat + 1.1,
+            rawLon + 1.4
+          );
+          if (fetchedNearby.length === 0) {
+            fetchedNearby = await fetchNearbyAirportsNationwide(rawLat, rawLon, 55);
+          }
+        } catch {
+          fetchedNearby = [];
+        }
+      }
+
+      // Merge newly discovered airports around the searched target into the pool & state
+      const poolMap = new Map<string, PitStop>();
+      for (const s of mergedAirports) poolMap.set(s.code, s);
+      if (fetchedNearby.length > 0) {
+        for (const s of fetchedNearby) {
+          if (!poolMap.has(s.code)) poolMap.set(s.code, s);
+        }
+        setDiscoveredAirports((prev) => {
+          const nextMap = new Map<string, PitStop>();
+          for (const s of prev) nextMap.set(s.code, s);
+          for (const s of fetchedNearby) {
+            if (!nextMap.has(s.code)) nextMap.set(s.code, s);
+          }
+          return Array.from(nextMap.values()).slice(-650);
+        });
+      }
+      const combinedPool = Array.from(poolMap.values());
+
+      // 2. Force-snap to nearest safe airport or landing spot regardless of autoSnapLanding setting
+      const forcedSnap = snapToSafestFreeLanding(
+        rawLat,
+        rawLon,
+        aircraft,
+        true, // Always force landing-spot snap for GPS/address search
+        effectiveAvoidControlled,
+        75,
+        combinedPool
+      );
+
+      let chosenStop: PitStop | null = forcedSnap.snapped ? forcedSnap.landingZone : null;
+      if (!chosenStop) {
+        const nearestFallback = findNearestSafeLandingForCraft(
+          rawLat,
+          rawLon,
+          aircraft,
+          effectiveAvoidControlled,
+          combinedPool
+        );
+        chosenStop = nearestFallback.stop;
+      }
+
+      const targetCoords: [number, number] = [chosenStop.lat, chosenStop.lon];
+      const offsetMiles = Number(
+        haversineMiles(rawLat, rawLon, chosenStop.lat, chosenStop.lon).toFixed(1)
+      );
+
+      setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+      setDestination(targetCoords);
+      setSnappedLandingZone(chosenStop);
+      setAirportQuery('');
+      const cleanedManualStops = manualPitStops.filter((p) => p.code !== chosenStop.code);
+      setManualPitStops(cleanedManualStops);
+      setSearchedTarget({
+        queryLabel,
+        searchedLat: rawLat,
+        searchedLon: rawLon,
+        snappedStop: chosenStop,
+        offsetMiles,
+        source,
+      });
+
+      const computedRoute = computeSafeVfrRoute(
+        position,
+        targetCoords,
+        aircraft,
+        fuelCalc.safeRangeMiles,
+        true,
+        effectiveAvoidControlled,
+        cleanedManualStops,
+        combinedPool
+      );
+
+      if (flightMode === 'travel' || flyNow) {
+        const snapshotWps =
+          computedRoute.waypoints.length >= 2 ? computedRoute.waypoints : [position, targetCoords];
+        setLockedRouteWaypoints(snapshotWps);
+        setActiveRemainingWaypoints(snapshotWps);
+        setActiveRemainingMiles(computedRoute.totalMiles);
+        setRouteRevision((r) => r + 1);
+
+        if (flightMode !== 'travel') {
+          flightStartFuelRef.current = fuelRemainingGal;
+          flightDistanceFlownRef.current = 0;
+          flightWasSimRef.current = false;
+          flightStartTimeMsRef.current = Date.now();
+          const startClosest =
+            nearestSafeForCraft.distanceMiles <= 3.0 ? nearestSafeForCraft.stop : null;
+          flightDepartureRef.current = startClosest
+            ? { code: startClosest.code, name: startClosest.name }
+            : { code: 'GPS', name: `${position[0].toFixed(2)}, ${position[1].toFixed(2)}` };
+          setShowPreflight(false);
+          setFlightMode('travel');
+          setWindowMode('full');
+        }
+      } else {
+        setLockedRouteWaypoints(null);
+        setActiveRemainingWaypoints(null);
+        setActiveRemainingMiles(null);
+        setMapFocusRequest({
+          lat: chosenStop.lat,
+          lon: chosenStop.lon,
+          zoom: offsetMiles > 15 ? 9 : 11,
+          nonce: Date.now(),
+        });
+      }
+
+      const rawHdg = bearingDegrees(position[0], position[1], chosenStop.lat, chosenStop.lon);
+      const dispHdg = useMagneticHeading
+        ? trueToMagneticDeg(rawHdg, position[0], position[1])
+        : rawHdg;
+      const offsetNote =
+        offsetMiles >= 0.2
+          ? `Nearest LZ (${offsetMiles} mi from "${queryLabel}")`
+          : `Matched "${queryLabel}"`;
+      const avoidedLine =
+        computedRoute.avoidedHazards.length > 0
+          ? `Routed clear of: ${computedRoute.avoidedHazards.join(', ')}`
+          : `${computedRoute.totalMiles} MI · ${computedRoute.estimatedHours} HRS · CTAF ${chosenStop.ctafFreq}`;
+
+      showTimedMapToast(
+        {
+          severity: 'info',
+          badge:
+            flyNow || flightMode === 'travel'
+              ? `FLYING TO NEAREST LZ · HDG ${dispHdg.toString().padStart(3, '0')}°`
+              : chosenStop.isFreeLanding
+              ? 'SNAPPED TO NEAREST FREE LZ'
+              : 'SNAPPED TO NEAREST AIRPORT',
+          title: `${chosenStop.code} — ${chosenStop.name}`,
+          subtitle: `${offsetNote} · ${chosenStop.surface} (${chosenStop.runwayLengthFt} ft)`,
+          vehicleLine: avoidedLine,
+        },
+        flyNow || flightMode === 'travel'
+          ? `Flying to nearest landing spot ${chosenStop.name}, ${Math.round(
+              computedRoute.totalMiles
+            )} miles, heading ${dispHdg} degrees.`
+          : undefined,
+        5500
+      );
+    },
+    [
+      isOffline,
+      mergedAirports,
+      aircraft,
+      effectiveAvoidControlled,
+      manualPitStops,
+      position,
+      fuelCalc.safeRangeMiles,
+      flightMode,
+      fuelRemainingGal,
+      nearestSafeForCraft,
+      useMagneticHeading,
+      showTimedMapToast,
+    ]
+  );
+
+  // Direct airport selection from Map Search with optional immediate FLY TO launch
+  const handleSearchSelectAirport = useCallback(
+    (stop: PitStop, flyNow: boolean) => {
+      const targetCoords: [number, number] = [stop.lat, stop.lon];
+      setDivertTarget(null);
+      setDivertTargetStop(null);
+      setDivertReason(null);
+      setDestination(targetCoords);
+      setSnappedLandingZone(stop);
+      setAirportQuery('');
+      const cleanedManualStops = manualPitStops.filter((p) => p.code !== stop.code);
+      setManualPitStops(cleanedManualStops);
+      setSearchedTarget({
+        queryLabel: `${stop.code} — ${stop.name}`,
+        searchedLat: stop.lat,
+        searchedLon: stop.lon,
+        snappedStop: stop,
+        offsetMiles: 0,
+        source: 'airport',
+      });
+
+      const computedRoute = computeSafeVfrRoute(
+        position,
+        targetCoords,
+        aircraft,
+        fuelCalc.safeRangeMiles,
+        true,
+        effectiveAvoidControlled,
+        cleanedManualStops,
+        mergedAirports
+      );
+
+      if (flightMode === 'travel' || flyNow) {
+        const snapshotWps =
+          computedRoute.waypoints.length >= 2 ? computedRoute.waypoints : [position, targetCoords];
+        setLockedRouteWaypoints(snapshotWps);
+        setActiveRemainingWaypoints(snapshotWps);
+        setActiveRemainingMiles(computedRoute.totalMiles);
+        setRouteRevision((r) => r + 1);
+
+        if (flightMode !== 'travel') {
+          flightStartFuelRef.current = fuelRemainingGal;
+          flightDistanceFlownRef.current = 0;
+          flightWasSimRef.current = false;
+          flightStartTimeMsRef.current = Date.now();
+          const startClosest =
+            nearestSafeForCraft.distanceMiles <= 3.0 ? nearestSafeForCraft.stop : null;
+          flightDepartureRef.current = startClosest
+            ? { code: startClosest.code, name: startClosest.name }
+            : { code: 'GPS', name: `${position[0].toFixed(2)}, ${position[1].toFixed(2)}` };
+          setShowPreflight(false);
+          setFlightMode('travel');
+          setWindowMode('full');
+        }
+      } else {
+        setLockedRouteWaypoints(null);
+        setActiveRemainingWaypoints(null);
+        setActiveRemainingMiles(null);
+        setMapFocusRequest({
+          lat: stop.lat,
+          lon: stop.lon,
+          zoom: 11,
+          nonce: Date.now(),
+        });
+      }
+
+      const rawHdg = bearingDegrees(position[0], position[1], stop.lat, stop.lon);
+      const dispHdg = useMagneticHeading
+        ? trueToMagneticDeg(rawHdg, position[0], position[1])
+        : rawHdg;
+      const fits = isLandingSpotSuitableForCraft(stop, aircraft);
+      showTimedMapToast(
+        {
+          severity: fits ? 'info' : 'caution',
+          badge:
+            flyNow || flightMode === 'travel'
+              ? `FLYING TO ${stop.code} · HDG ${dispHdg.toString().padStart(3, '0')}°`
+              : stop.isFreeLanding
+              ? 'FREE DESTINATION SET'
+              : 'DESTINATION SET',
+          title: `${stop.code} — ${stop.name}`,
+          subtitle: `${computedRoute.totalMiles} MI · ${stop.surface} (${stop.runwayLengthFt} ft) · CTAF ${stop.ctafFreq}`,
+          vehicleLine:
+            computedRoute.avoidedHazards.length > 0
+              ? `Routed clear of: ${computedRoute.avoidedHazards.join(', ')}`
+              : stop.landingFeeNote,
+          emergencyDirections: !fits
+            ? `Verify runway length and traffic rules before flying a ${aircraft.name.split('(')[0].trim()} into ${stop.code}.`
+            : undefined,
+        },
+        flyNow || flightMode === 'travel'
+          ? `Flying to ${stop.name}, ${Math.round(computedRoute.totalMiles)} miles, heading ${dispHdg} degrees.`
+          : undefined,
+        5000
+      );
+    },
+    [
+      manualPitStops,
+      position,
+      aircraft,
+      fuelCalc.safeRangeMiles,
+      effectiveAvoidControlled,
+      mergedAirports,
+      flightMode,
+      fuelRemainingGal,
+      nearestSafeForCraft,
+      useMagneticHeading,
+      showTimedMapToast,
+    ]
+  );
+
+  // Submit handler for Departure Board search (supports airports, cities, addresses, or raw GPS)
+  const handleBoardDestinationSubmit = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      const q = airportQuery.trim();
+      if (q.length < 2) return;
+
+      const directGps = parseDestinationCoordinates(q);
+      if (directGps) {
+        setBoardSearchBusy(true);
+        try {
+          await handleResolveSearchedDestination(
+            directGps.lat,
+            directGps.lon,
+            directGps.label,
+            'gps',
+            false
+          );
+        } finally {
+          setBoardSearchBusy(false);
+        }
+        return;
+      }
+
+      // Exact airport code match takes priority
+      const exactCode = [...mergedAirports, ...remoteSearchAirports].find(
+        (s) => s.code.toLowerCase() === q.toLowerCase()
+      );
+      if (exactCode) {
+        handleSearchSelectAirport(exactCode, false);
+        return;
+      }
+
+      // Otherwise geocode city/address/landmark and snap to nearest airport/LZ
+      if (!isOffline) {
+        setBoardSearchBusy(true);
+        try {
+          const places = await geocodePlaceDestination(q, position[0], position[1], true);
+          if (places.length > 0) {
+            await handleResolveSearchedDestination(
+              places[0].lat,
+              places[0].lon,
+              places[0].label,
+              'place',
+              false
+            );
+            return;
+          }
+        } finally {
+          setBoardSearchBusy(false);
+        }
+      }
+
+      // Fallback to first matching local/FAA airport if geocoding returned nothing
+      const fallbackStop = [...mergedAirports, ...remoteSearchAirports].find(
+        (s) =>
+          s.code.toLowerCase().includes(q.toLowerCase()) ||
+          s.name.toLowerCase().includes(q.toLowerCase())
+      );
+      if (fallbackStop) {
+        handleSearchSelectAirport(fallbackStop, false);
+      } else {
+        showTimedMapToast(
+          {
+            severity: 'caution',
+            badge: 'DESTINATION NOT FOUND',
+            title: `No match for "${q}"`,
+            subtitle: 'Try a city/state, street address, ICAO code, or GPS coordinates.',
+            vehicleLine: 'All searched places snap to the nearest airport or landing location.',
+          },
+          undefined,
+          4000
+        );
+      }
+    },
+    [
+      airportQuery,
+      mergedAirports,
+      remoteSearchAirports,
+      isOffline,
+      position,
+      handleResolveSearchedDestination,
+      handleSearchSelectAirport,
       showTimedMapToast,
     ]
   );
@@ -2257,9 +2655,10 @@ export default function App() {
       return;
     }
 
-    // 2. Close any open floating menu, map sheet, or legend
-    if (toolsOpen || pitstopSheetOpen || reportSheetOpen || legendOpen) {
+    // 2. Close any open floating menu, map sheet, search, or legend
+    if (toolsOpen || searchSheetOpen || pitstopSheetOpen || reportSheetOpen || legendOpen) {
       setToolsOpen(false);
+      setSearchSheetOpen(false);
       setPitstopSheetOpen(false);
       setReportSheetOpen(false);
       setLegendOpen(false);
@@ -2555,8 +2954,11 @@ export default function App() {
             boardCollapsed={boardCollapsed}
             plannedMiles={plannedRoute.totalMiles}
             legendOpen={legendOpen}
+            searchSheetOpen={searchSheetOpen}
             pitstopSheetOpen={pitstopSheetOpen}
             reportSheetOpen={reportSheetOpen}
+            searchedTarget={searchedTarget}
+            mapFocusRequest={mapFocusRequest}
             mapToast={mapToast}
             onDismissToast={dismissMapToast}
             onMapClickSetDestination={handleSetDestinationPin}
@@ -2576,8 +2978,12 @@ export default function App() {
             onOpenPreflight={() => setShowPreflight(true)}
             onToggleBoardCollapsed={() => setBoardCollapsed((v) => !v)}
             onSetLegendOpen={setLegendOpen}
+            onSetSearchSheetOpen={setSearchSheetOpen}
             onSetPitstopSheetOpen={setPitstopSheetOpen}
             onSetReportSheetOpen={setReportSheetOpen}
+            onSearchSelectAirport={handleSearchSelectAirport}
+            onSearchSelectCoordinates={handleResolveSearchedDestination}
+            onClearSearchedTarget={() => setSearchedTarget(null)}
             onViewportBoundsChange={handleViewportBoundsChange}
           />
 
@@ -2704,18 +3110,45 @@ export default function App() {
 
             <div className="p-3 flex-1 min-h-0 overflow-y-auto flex flex-col gap-2.5">
 
-            {/* Quick Airport / Free Landing Zone Search */}
+            {/* Universal Destination Search (City, Address, Airport, or GPS -> Nearest Airport / LZ) */}
             <div className="relative">
-              <div className="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
-                <Search className="w-3.5 h-3.5 opacity-60 shrink-0" />
-                <input
-                  type="text"
-                  value={airportQuery}
-                  onChange={(e) => setAirportQuery(e.target.value)}
-                  placeholder="Search field (KAJR, KDZJ, PPG1...)"
-                  className="w-full bg-transparent text-xs font-mono focus:outline-none"
-                />
-              </div>
+              <form
+                onSubmit={handleBoardDestinationSubmit}
+                className="flex items-center gap-1"
+              >
+                <div className="flex items-center gap-1.5 flex-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
+                  <Search className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                  <input
+                    type="text"
+                    value={airportQuery}
+                    onChange={(e) => setAirportQuery(e.target.value)}
+                    placeholder="City, address, ICAO, or GPS..."
+                    className="w-full bg-transparent text-xs font-mono focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={boardSearchBusy || airportQuery.trim().length < 2}
+                  title="Snap destination to nearest airport or landing zone"
+                  className="px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-[11px] font-bold uppercase cursor-pointer hover:brightness-110 disabled:opacity-50 shrink-0"
+                >
+                  {boardSearchBusy ? '...' : 'GO'}
+                </button>
+              </form>
+              {searchedTarget && searchedTarget.offsetMiles >= 0.2 && (
+                <div className="mt-1 px-2 py-1 rounded-lg bg-[var(--tower-teal)]/12 border border-[var(--tower-teal)]/40 text-[10px] font-mono leading-snug flex items-center justify-between gap-1">
+                  <span className="truncate">
+                    Snapped <strong>{searchedTarget.snappedStop.code}</strong> ({searchedTarget.offsetMiles} mi from {searchedTarget.queryLabel})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSearchedTarget(null)}
+                    className="font-bold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
               {filteredAirports.length > 0 && (
                 <div className="absolute left-0 right-0 mt-1 enamel-plate rounded-lg overflow-hidden z-30 shadow-xl">
                   {filteredAirports.map((stop) => (

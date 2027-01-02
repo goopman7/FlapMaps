@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   AlertTriangle,
@@ -12,11 +12,13 @@ import {
   Fuel,
   Info,
   Layers,
+  Loader2,
   MapPin,
   Navigation,
   Play,
   PlusCircle,
   Radio,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -34,7 +36,14 @@ import {
   isLandingSpotSuitableForCraft,
   type PitStop,
 } from '../lib/flightRouter';
-import { trueToMagneticDeg, type FeedVerificationStatus } from '../lib/liveFeeds';
+import {
+  geocodePlaceDestination,
+  parseDestinationCoordinates,
+  searchFaaAirportsNationwide,
+  trueToMagneticDeg,
+  type FeedVerificationStatus,
+  type GeocodedPlaceResult,
+} from '../lib/liveFeeds';
 import { getAircraftSvg } from '../utils/aircraftIcons';
 import { escapeHtml } from '../utils/sanitize';
 import type { FlightMode } from './DashCluster';
@@ -64,6 +73,22 @@ export interface MapToastAlert {
   vehicleLine: string;
   emergencyDirections?: string;
   durationMs: number;
+}
+
+export interface SearchedDestinationTarget {
+  queryLabel: string;
+  searchedLat: number;
+  searchedLon: number;
+  snappedStop: PitStop;
+  offsetMiles: number;
+  source: 'airport' | 'place' | 'gps';
+}
+
+export interface MapFocusRequest {
+  lat: number;
+  lon: number;
+  zoom?: number;
+  nonce: number;
 }
 
 interface FlightMapProps {
@@ -104,8 +129,11 @@ interface FlightMapProps {
   boardCollapsed: boolean;
   plannedMiles: number;
   legendOpen: boolean;
+  searchSheetOpen: boolean;
   pitstopSheetOpen: boolean;
   reportSheetOpen: boolean;
+  searchedTarget: SearchedDestinationTarget | null;
+  mapFocusRequest: MapFocusRequest | null;
   mapToast: MapToastAlert | null;
   onDismissToast: () => void;
   onMapClickSetDestination: (lat: number, lon: number) => void;
@@ -125,8 +153,18 @@ interface FlightMapProps {
   onOpenPreflight: () => void;
   onToggleBoardCollapsed: () => void;
   onSetLegendOpen: (open: boolean) => void;
+  onSetSearchSheetOpen: (open: boolean) => void;
   onSetPitstopSheetOpen: (open: boolean) => void;
   onSetReportSheetOpen: (open: boolean) => void;
+  onSearchSelectAirport: (stop: PitStop, flyNow: boolean) => void;
+  onSearchSelectCoordinates: (
+    lat: number,
+    lon: number,
+    queryLabel: string,
+    source: 'place' | 'gps',
+    flyNow: boolean
+  ) => Promise<void>;
+  onClearSearchedTarget: () => void;
   onViewportBoundsChange: (
     minLat: number,
     minLon: number,
@@ -145,6 +183,7 @@ const OWN_LAYER_PREFIXES = [
   'divert-',
   'glide-',
   'fuel-',
+  'search-',
 ];
 
 function getBasemapStyleUrl(theme: 'day' | 'night'): string {
@@ -280,8 +319,11 @@ export function FlightMap({
   boardCollapsed,
   plannedMiles,
   legendOpen,
+  searchSheetOpen,
   pitstopSheetOpen,
   reportSheetOpen,
+  searchedTarget,
+  mapFocusRequest,
   mapToast,
   onDismissToast,
   onMapClickSetDestination,
@@ -301,8 +343,12 @@ export function FlightMap({
   onOpenPreflight,
   onToggleBoardCollapsed,
   onSetLegendOpen,
+  onSetSearchSheetOpen,
   onSetPitstopSheetOpen,
   onSetReportSheetOpen,
+  onSearchSelectAirport,
+  onSearchSelectCoordinates,
+  onClearSearchedTarget,
   onViewportBoundsChange,
 }: FlightMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -331,6 +377,8 @@ export function FlightMap({
   const viewportDebounceRef = useRef<number | null>(null);
   const activeAirportPopupRef = useRef<maplibregl.Popup | null>(null);
   const pinMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const searchMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const flightModeRef = useRef<FlightMode>(flightMode);
   const prevFlightModeRef = useRef<FlightMode>(flightMode);
   const initialZoomAnimUntilRef = useRef<number>(0);
@@ -348,6 +396,12 @@ export function FlightMap({
   const [pitstopFilter, setPitstopFilter] = useState<'all' | 'fuel' | 'craft'>('all');
   const [feedBannerExpanded, setFeedBannerExpanded] = useState(false);
   const [styleVersion, setStyleVersion] = useState(0);
+  const [mapSearchQuery, setMapSearchQuery] = useState('');
+  const [mapSearchFaaMatches, setMapSearchFaaMatches] = useState<PitStop[]>([]);
+  const [mapSearchPlaces, setMapSearchPlaces] = useState<GeocodedPlaceResult[]>([]);
+  const [mapSearchLoading, setMapSearchLoading] = useState(false);
+  const [mapSearchSnappingId, setMapSearchSnappingId] = useState<string | null>(null);
+  const [mapSearchError, setMapSearchError] = useState<string | null>(null);
 
   const isNightHc = theme === 'night' && nightHighContrast;
   void onEndTrip;
@@ -616,6 +670,7 @@ export function FlightMap({
     return () => {
       planeMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
+      searchMarkerRef.current?.remove();
       pinMarkersRef.current.forEach((m) => m.remove());
       if (viewportDebounceRef.current) {
         window.clearTimeout(viewportDebounceRef.current);
@@ -1379,6 +1434,252 @@ export function FlightMap({
     isNightHc,
   ]);
 
+
+  // Auto-focus search input when Map Search sheet opens
+  useEffect(() => {
+    if (searchSheetOpen) {
+      window.setTimeout(() => searchInputRef.current?.focus(), 60);
+    }
+  }, [searchSheetOpen]);
+
+  // Debounced FAA nationwide airport suggestions as user types in Map Search (no Nominatim autocomplete)
+  useEffect(() => {
+    const q = mapSearchQuery.trim();
+    setMapSearchError(null);
+    if (q.length < 2) {
+      setMapSearchFaaMatches([]);
+      setMapSearchPlaces([]);
+      return;
+    }
+
+    const directGps = parseDestinationCoordinates(q);
+    if (directGps) {
+      setMapSearchPlaces([
+        {
+          id: `gps-${directGps.lat}-${directGps.lon}`,
+          label: directGps.label,
+          subtitle: 'Exact GPS input — snaps to nearest airport or landing location',
+          lat: directGps.lat,
+          lon: directGps.lon,
+          source: 'gps',
+        },
+      ]);
+      setMapSearchFaaMatches([]);
+      return;
+    }
+
+    if (isOffline) {
+      setMapSearchFaaMatches([]);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchFaaAirportsNationwide(q).then((found) => {
+        if (!cancelled) setMapSearchFaaMatches(found);
+      });
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mapSearchQuery, isOffline]);
+
+  const localSearchAirports = useMemo(() => {
+    const q = mapSearchQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const byCode = new Map<string, PitStop>();
+    for (const s of airports) {
+      if (s.code.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) {
+        byCode.set(s.code, s);
+      }
+    }
+    for (const s of mapSearchFaaMatches) {
+      if (!byCode.has(s.code)) byCode.set(s.code, s);
+    }
+    return Array.from(byCode.values())
+      .map((stop) => ({
+        stop,
+        distMi: haversineMiles(position[0], position[1], stop.lat, stop.lon),
+      }))
+      .sort((a, b) => a.distMi - b.distMi)
+      .slice(0, 6);
+  }, [mapSearchQuery, airports, mapSearchFaaMatches, position]);
+
+  const handleRunPlaceGeocode = async (e?: FormEvent) => {
+    if (e) e.preventDefault();
+    const q = mapSearchQuery.trim();
+    if (q.length < 2) return;
+
+    const directGps = parseDestinationCoordinates(q);
+    if (directGps) {
+      setMapSearchSnappingId('direct-gps');
+      setMapSearchError(null);
+      try {
+        await onSearchSelectCoordinates(directGps.lat, directGps.lon, directGps.label, 'gps', false);
+        onSetSearchSheetOpen(false);
+      } finally {
+        setMapSearchSnappingId(null);
+      }
+      return;
+    }
+
+    if (isOffline) {
+      if (localSearchAirports.length > 0) {
+        onSearchSelectAirport(localSearchAirports[0].stop, false);
+        onSetSearchSheetOpen(false);
+      } else {
+        setMapSearchError('Offline — search saved airports/LZs or paste GPS (lat, lon).');
+      }
+      return;
+    }
+
+    setMapSearchLoading(true);
+    setMapSearchError(null);
+    try {
+      const places = await geocodePlaceDestination(q, position[0], position[1], true);
+      setMapSearchPlaces(places);
+      if (places.length === 0 && localSearchAirports.length === 0) {
+        setMapSearchError(
+          'No matching address, city, or airport found. Try a city/state, ICAO code, or GPS (lat, lon).'
+        );
+      }
+    } finally {
+      setMapSearchLoading(false);
+    }
+  };
+
+  const handlePickPlaceResult = async (place: GeocodedPlaceResult, flyNow: boolean) => {
+    setMapSearchSnappingId(place.id);
+    setMapSearchError(null);
+    try {
+      await onSearchSelectCoordinates(
+        place.lat,
+        place.lon,
+        place.label,
+        place.source === 'gps' ? 'gps' : 'place',
+        flyNow
+      );
+      onSetSearchSheetOpen(false);
+    } finally {
+      setMapSearchSnappingId(null);
+    }
+  };
+
+  // Visual reference marker + dashed connector from exact searched spot to nearest snapped Airport / LZ
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const showConnector = Boolean(searchedTarget && searchedTarget.offsetMiles >= 0.15);
+
+    if (styleReadyRef.current) {
+      const lineData: GeoJSON.FeatureCollection = {
+        type: 'FeatureCollection',
+        features:
+          showConnector && searchedTarget
+            ? [
+                {
+                  type: 'Feature',
+                  properties: {},
+                  geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                      [searchedTarget.searchedLon, searchedTarget.searchedLat],
+                      [searchedTarget.snappedStop.lon, searchedTarget.snappedStop.lat],
+                    ],
+                  },
+                },
+              ]
+            : [],
+      };
+
+      if (map.getSource('search-snap-line')) {
+        (map.getSource('search-snap-line') as maplibregl.GeoJSONSource).setData(lineData);
+      } else {
+        map.addSource('search-snap-line', { type: 'geojson', data: lineData });
+        map.addLayer({
+          id: 'search-snap-line-layer',
+          type: 'line',
+          source: 'search-snap-line',
+          paint: {
+            'line-color': isNightHc ? '#38bdf8' : '#0284c7',
+            'line-width': 2.5,
+            'line-dasharray': [2, 2],
+            'line-opacity': 0.9,
+          },
+        });
+      }
+    }
+
+    searchMarkerRef.current?.remove();
+    searchMarkerRef.current = null;
+
+    if (showConnector && searchedTarget) {
+      const el = document.createElement('div');
+      el.style.display = 'flex';
+      el.style.flexDirection = 'column';
+      el.style.alignItems = 'center';
+      el.style.pointerEvents = 'none';
+      el.innerHTML = `
+        <div style="
+          background: rgba(11, 18, 32, 0.92);
+          color: #7dd3fc;
+          border: 1.5px solid #38bdf8;
+          padding: 2px 6px;
+          border-radius: 999px;
+          font-family: monospace;
+          font-size: 9px;
+          font-weight: 700;
+          white-space: nowrap;
+          margin-bottom: 3px;
+          box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+        ">SEARCHED · ${escapeHtml(searchedTarget.offsetMiles.toFixed(1))} MI TO ${escapeHtml(
+          searchedTarget.snappedStop.code
+        )}</div>
+        <div style="
+          width: 11px;
+          height: 11px;
+          border-radius: 999px;
+          background: #38bdf8;
+          border: 2px solid #ffffff;
+          box-shadow: 0 0 8px rgba(56,189,248,0.8);
+        "></div>
+      `;
+      searchMarkerRef.current = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+        .setLngLat([searchedTarget.searchedLon, searchedTarget.searchedLat])
+        .addTo(map);
+    }
+  }, [searchedTarget, styleVersion, isNightHc]);
+
+  // Smoothly fly camera to a searched destination when requested in Planning Mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapFocusRequest) return;
+    if (flightMode === 'travel') return;
+
+    setIsFollowing(false);
+    initialZoomAnimUntilRef.current = Date.now() + 1100;
+
+    if (searchedTarget && searchedTarget.offsetMiles >= 0.5) {
+      const bounds = new maplibregl.LngLatBounds(
+        [searchedTarget.searchedLon, searchedTarget.searchedLat],
+        [searchedTarget.snappedStop.lon, searchedTarget.snappedStop.lat]
+      );
+      map.fitBounds(bounds, {
+        padding: { top: 96, bottom: 96, left: 64, right: 64 },
+        maxZoom: 11.5,
+        duration: 900,
+      });
+    } else {
+      map.flyTo({
+        center: [mapFocusRequest.lon, mapFocusRequest.lat],
+        zoom: mapFocusRequest.zoom ?? 10.5,
+        duration: 900,
+      });
+    }
+  }, [mapFocusRequest, flightMode, searchedTarget]);
+
   const handleRecenter = () => {
     setIsFollowing(true);
     initialZoomAnimUntilRef.current = Date.now() + 480;
@@ -1533,14 +1834,30 @@ export function FlightMap({
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b1220]/85 text-[#f8fafc] border border-[var(--runway-yellow)]/75 text-[10px] sm:text-[11px] font-mono shadow max-w-full backdrop-blur-md">
-              <MapPin className="w-3 h-3 text-[var(--runway-yellow)] shrink-0" />
+            <button
+              type="button"
+              onClick={() => {
+                onSetLegendOpen(false);
+                onSetPitstopSheetOpen(false);
+                onSetReportSheetOpen(false);
+                onSetSearchSheetOpen(true);
+              }}
+              className="pointer-events-auto flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0b1220]/88 hover:bg-[#0b1220] text-[#f8fafc] border border-[var(--runway-yellow)]/80 text-[10px] sm:text-[11px] font-mono shadow-lg max-w-full backdrop-blur-md cursor-pointer"
+              title="Search any city, address, airport, or GPS — snaps to nearest landing location"
+            >
+              <Search className="w-3 h-3 text-[var(--runway-yellow)] shrink-0" />
               <span className="truncate">
-                {autoSnapLanding
-                  ? `Tap map: snaps safest FREE LZ (${aircraft.name.split('(')[0].trim()})`
-                  : 'Tap map or drag DEST pin to set route'}
+                {searchedTarget
+                  ? `${searchedTarget.snappedStop.code} (${
+                      searchedTarget.offsetMiles > 0
+                        ? `${searchedTarget.offsetMiles} mi from search`
+                        : searchedTarget.snappedStop.name
+                    })`
+                  : autoSnapLanding
+                  ? 'Search address, city, ICAO, or GPS → nearest LZ'
+                  : 'Search destination (snaps nearest LZ) or tap map'}
               </span>
-            </div>
+            </button>
           )}
 
           {/* Sim & Offline Watermark Badges */}
@@ -1557,10 +1874,33 @@ export function FlightMap({
         </div>
       )}
 
-      {/* Upper-Left Compact Legend Trigger (opens clean z-40 modal sheet so TRACK-UP/SATELLITE never overlap it) */}
-      <div className="absolute top-[84px] left-2 z-20">
+      {/* Upper-Left Compact Search & Legend Triggers (clean z-20 stack clear of zoom & HUD cubes) */}
+      <div className="absolute top-[84px] left-2 z-20 flex flex-col gap-1.5 items-start">
         <button
-          onClick={() => onSetLegendOpen(!legendOpen)}
+          type="button"
+          onClick={() => {
+            onSetLegendOpen(false);
+            onSetPitstopSheetOpen(false);
+            onSetReportSheetOpen(false);
+            onSetSearchSheetOpen(!searchSheetOpen);
+          }}
+          title="Search any destination, city, address, or GPS (snaps to nearest airport / LZ)"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            searchSheetOpen
+              ? 'bg-[var(--runway-yellow)] text-[#111317]'
+              : 'bg-[var(--tower-teal)] text-white hover:brightness-110'
+          }`}
+        >
+          <Search className="w-3.5 h-3.5" />
+          <span>SEARCH</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSetSearchSheetOpen(false);
+            onSetLegendOpen(!legendOpen);
+          }}
           title="Map bubbles & symbol key"
           className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
             legendOpen
@@ -1572,6 +1912,271 @@ export function FlightMap({
           <span>KEY</span>
         </button>
       </div>
+
+      {/* Destination Search Modal Sheet (z-40 — Universal Address / City / Airport / GPS -> Nearest Landing Spot) */}
+      {searchSheetOpen && (
+        <div
+          className="absolute inset-0 z-40 bg-black/50 backdrop-blur-[1px] flex items-start justify-center p-3 pt-12 sm:pt-14"
+          onClick={() => onSetSearchSheetOpen(false)}
+        >
+          <div
+            className="enamel-plate rounded-2xl w-[min(25rem,calc(100%-0.5rem))] max-h-[76dvh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b-2 border-[var(--border-bezel)]/40 px-3 py-2 shrink-0 bg-[var(--bg-panel)]">
+              <span className="font-display font-bold tracking-widest uppercase text-xs flex items-center gap-1.5">
+                <Search className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                DESTINATION SEARCH (NEAREST LZ)
+              </span>
+              <button
+                type="button"
+                onClick={() => onSetSearchSheetOpen(false)}
+                className="p-1 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-black/10 cursor-pointer"
+                aria-label="Close destination search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-2.5 space-y-2 overflow-y-auto flex-1 min-h-0">
+              <form onSubmit={handleRunPlaceGeocode} className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-1 px-2.5 py-1.5 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)]">
+                  <Search className="w-3.5 h-3.5 opacity-65 shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={mapSearchQuery}
+                    onChange={(e) => setMapSearchQuery(e.target.value)}
+                    placeholder="City, address, airport (KAJR), or GPS..."
+                    className="w-full bg-transparent text-xs font-mono focus:outline-none"
+                  />
+                  {mapSearchQuery.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMapSearchQuery('');
+                        setMapSearchPlaces([]);
+                        setMapSearchFaaMatches([]);
+                        setMapSearchError(null);
+                      }}
+                      className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={mapSearchLoading || mapSearchQuery.trim().length < 2}
+                  className="px-3 py-2 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-xs font-bold uppercase cursor-pointer hover:brightness-110 disabled:opacity-50 flex items-center gap-1 shrink-0"
+                >
+                  {mapSearchLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <span>FIND</span>
+                  )}
+                </button>
+              </form>
+
+              <div className="px-2 py-1.5 rounded-lg bg-[var(--tower-teal)]/12 border border-[var(--tower-teal)]/40 text-[10px] font-mono leading-snug">
+                <strong>AUTO-LANDING GUARD:</strong> Any address, landmark, or GPS pin you search
+                automatically snaps to the nearest compatible airport or landing spot for{' '}
+                <strong>{aircraft.name.split('(')[0].trim()}</strong>.
+              </div>
+
+              {searchedTarget && (
+                <div className="p-2 rounded-xl border-2 border-[#4ade80]/70 bg-[#0b1220] text-[#f8fafc] text-[11px] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-mono text-[9px] text-[#4ade80] font-bold uppercase">
+                      ACTIVE SEARCH SNAP ·{' '}
+                      {searchedTarget.offsetMiles > 0
+                        ? `${searchedTarget.offsetMiles} MI FROM SEARCH`
+                        : 'DIRECT FIELD'}
+                    </div>
+                    <div className="font-bold truncate">
+                      {searchedTarget.snappedStop.code} — {searchedTarget.snappedStop.name}
+                    </div>
+                    {searchedTarget.offsetMiles > 0 && (
+                      <div className="font-mono text-[10px] opacity-80 truncate">
+                        Searched: {searchedTarget.queryLabel}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onClearSearchedTarget}
+                    className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-mono text-[10px] cursor-pointer shrink-0"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
+              {mapSearchError && (
+                <div className="p-2 rounded-lg bg-[#ef4444]/15 border border-[#ef4444]/50 text-[11px] font-mono">
+                  {mapSearchError}
+                </div>
+              )}
+
+              {/* Geocoded Places & Direct GPS Results */}
+              {mapSearchPlaces.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-display font-bold uppercase tracking-wider opacity-75">
+                    PLACES &amp; GPS (SNAPS TO NEAREST AIRPORT / LZ)
+                  </div>
+                  {mapSearchPlaces.map((place) => {
+                    const busy = mapSearchSnappingId === place.id;
+                    const distFromYou = haversineMiles(
+                      position[0],
+                      position[1],
+                      place.lat,
+                      place.lon
+                    ).toFixed(1);
+                    return (
+                      <div
+                        key={place.id}
+                        className="p-2 rounded-xl border border-[var(--border-bezel)]/60 bg-[var(--bg-chassis)] space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs flex items-center gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-[var(--tower-teal)] shrink-0" />
+                              <span className="truncate">{place.label}</span>
+                            </div>
+                            <div className="text-[10px] font-mono opacity-75 truncate">
+                              {place.subtitle}
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/15 shrink-0">
+                            {distFromYou} MI
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handlePickPlaceResult(place, false)}
+                            className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-panel)] hover:bg-[var(--runway-yellow)]/30 font-display text-[11px] font-bold uppercase cursor-pointer flex items-center justify-center gap-1"
+                          >
+                            {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                            <span>SET NEAREST LZ</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handlePickPlaceResult(place, true)}
+                            className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--radar-green)] text-white hover:brightness-110 font-display text-[11px] font-bold uppercase cursor-pointer flex items-center justify-center gap-1"
+                          >
+                            <Navigation className="w-3 h-3" />
+                            <span>FLY TO LZ</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Direct Airport / Landing Zone Matches */}
+              {localSearchAirports.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-display font-bold uppercase tracking-wider opacity-75">
+                    MATCHING AIRPORTS &amp; LANDING ZONES
+                  </div>
+                  {localSearchAirports.map(({ stop, distMi }) => {
+                    const fits = isLandingSpotSuitableForCraft(stop, aircraft);
+                    return (
+                      <div
+                        key={stop.code}
+                        className="p-2 rounded-xl border border-[var(--border-bezel)]/60 bg-[var(--bg-chassis)] space-y-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs truncate">
+                              {stop.code} — {stop.name}
+                            </div>
+                            <div className="text-[10px] font-mono opacity-75 truncate">
+                              {stop.surface} ({stop.runwayLengthFt} ft) · CTAF {stop.ctafFreq}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span
+                              className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                                stop.isFreeLanding
+                                  ? 'bg-[var(--radar-green)] text-white'
+                                  : 'bg-[var(--runway-yellow)] text-[#111317]'
+                              }`}
+                            >
+                              {stop.isFreeLanding ? 'FREE' : 'FBO'}
+                            </span>
+                            <span className="text-[10px] font-mono font-bold">
+                              {distMi.toFixed(0)} MI
+                            </span>
+                          </div>
+                        </div>
+                        {!fits && (
+                          <div className="text-[9px] font-mono text-[#f59e0b]">
+                            Verify runway length / surface for {aircraft.name.split('(')[0].trim()}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSearchSelectAirport(stop, false);
+                              onSetSearchSheetOpen(false);
+                            }}
+                            className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-panel)] hover:bg-[var(--runway-yellow)]/30 font-display text-[11px] font-bold uppercase cursor-pointer"
+                          >
+                            SET DEST
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSearchSelectAirport(stop, true);
+                              onSetSearchSheetOpen(false);
+                            }}
+                            className="py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--radar-green)] text-white hover:brightness-110 font-display text-[11px] font-bold uppercase cursor-pointer flex items-center justify-center gap-1"
+                          >
+                            <Navigation className="w-3 h-3" />
+                            <span>FLY TO</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {mapSearchQuery.trim().length >= 2 &&
+                !mapSearchLoading &&
+                mapSearchPlaces.length === 0 &&
+                localSearchAirports.length === 0 &&
+                !mapSearchError && (
+                  <div className="text-center py-2 text-[11px] font-mono opacity-80">
+                    Press <strong>FIND</strong> to look up any city, street address, or landmark and
+                    snap to its nearest airport/LZ.
+                  </div>
+                )}
+
+              {mapSearchQuery.trim().length < 2 && (
+                <div className="text-[10px] font-mono opacity-75 space-y-1 pt-0.5">
+                  <div>
+                    <strong>Examples:</strong> &ldquo;Asheville, NC&rdquo;, &ldquo;1600
+                    Pennsylvania Ave&rdquo;, &ldquo;KOSH&rdquo;, or &ldquo;34.7393, -83.3935&rdquo;
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-1 border-t border-[var(--border-bezel)]/30 text-[9px] font-mono opacity-60 text-center">
+                Place search &copy; OpenStreetMap contributors (Photon / Nominatim) &middot; FAA
+                Public-Use Airports
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compact Scrollable Map Key Modal Sheet (z-40 — always above all map buttons, tap outside or X to close) */}
       {legendOpen && (

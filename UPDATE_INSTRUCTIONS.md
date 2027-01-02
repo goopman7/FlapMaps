@@ -1,11 +1,142 @@
-# FlapMaps Cockpit & Travel Mode Update (v2)
+# FlapMaps v14 — Universal Map Destination Search (Always Nearest Airport / Landing Zone)
 
-## How to Apply This Zip to GitHub (`goopman7/FlapMaps`)
-1. Unzip `FlapMaps-update-v2.zip`.
-2. Open your `goopman7/FlapMaps` GitHub Codespace (or local folder).
-3. Drag and drop the `src/` folder from this zip into your project root so it replaces the files inside `src/` (keeps your `package.json`, `api/flight-data.ts`, `index.html`, and `vercel.json` untouched).
-4. Commit and push to `main` — Vercel will automatically build and deploy the updated site.
+## What's New in v14
+1. **Map HUD Destination Search (`SEARCH` button & top-center pill):**
+   - Search any **city, street address, landmark, FAA/ICAO airport code, personal LZ, or raw GPS coordinates** (`34.5653, -83.5450`, DMS `34°33'55"N 83°32'42"W`, or pasted Google/Apple Maps links) directly on the map.
+   - **One-Tap `SET NEAREST LZ` & `FLY TO LZ`:** Set your destination to inspect the route and landing spot on the map, or launch straight into Travel Mode (or reroute immediately if already in flight).
+2. **Guaranteed Nearest Airport / Landing Location Snap:**
+   - No matter what address or GPS coordinates you enter—even if manual tap Auto-Snap is turned OFF—FlapMaps queries live FAA public-use airports around your searched coordinates, merges them with your 4-tier Personal / Crowdsourced / Backcountry / FAA pool, and snaps your destination to the closest compatible airport or landing zone for your active aircraft.
+   - Displays a subtle **`SEARCHED`** reference pin and dashed connector line showing the exact mileage offset between what you searched and the snapped airport/LZ.
+3. **Departure Board Universal Search Sync:**
+   - Typing a city, address, or GPS coordinate in the Departure Board and pressing **GO / Enter** runs the same nearest-airport snap pipeline.
+4. **Play Store TWA Verification Preserved:**
+   - Merged your live `public/.well-known/assetlinks.json` (`app.vercel.flapmaps.twa` + all 3 SHA-256 signing fingerprints) so pushing v14 to GitHub/Vercel keeps your Play Store Android app verified.
+   - Bumped `public/sw.js` cache to `flapmaps-shell-v14` and bypassed SW caching for geocoding & FAA airport APIs.
 
-## Optional CARTO Basemaps Key
-- The map works immediately out of the box using free OpenFreeMap vector tiles (Day: Liberty, Night: Fiord) with zero API key needed.
-- If you prefer CARTO basemaps, add `VITE_CARTO_API_KEY` in Vercel -> Project Settings -> Environment Variables and redeploy.
+---
+
+# FlapMaps v13 — Nationwide FAA US Airports, Crowdsourced Free LZs & 60 FPS GPU Optimization
+
+## What's New in v13 (Includes Everything from v5–v12)
+- **Official FAA Nationwide US Public Airports (`src/lib/liveFeeds.ts`, `src/App.tsx`):**
+  - Connects directly to the FAA ArcGIS `US_Airport` FeatureServer to stream official public-use US airports, turf strips, ultralight parks, and heliports automatically as you pan/zoom anywhere across all 50 states (`zoom >= 6.4`), excluding private-use and military fields automatically.
+  - Includes in-memory spatial tile caching (panning back over loaded regions costs zero network calls) plus automatic OpenStreetMap fallback if FAA ArcGIS is unreachable.
+  - **Live Nationwide Search:** Typing any US airport code, name, or town in the **Departure Board** searches official FAA public-use airports nationwide even before panning there.
+- **Crowdsourced Free & Pilot-Recommended Grass Strips (`src/lib/flightRouter.ts`, `src/App.tsx`):**
+  - Adds a built-in US **Crowdsourced Pilot-Recommended LZs** catalog (`✦` teal badges) covering iconic public grass strips & free-flight sites coast-to-coast (Lookout Mountain GA, Katama 1B2 MA, Andover 12N NJ, Solberg N51 NJ, Red Stewart 40I OH, Gaston's 3M0 AR, Columbia O22 CA, Frazier Lake 1C9 CA, Gravelly Valley 1Q5 CA, Point of the Mountain UT, Torrey Pines CA, Morningside NH, Oshkosh KOSH WI).
+  - Automatically promotes live community-dropped **"Good Open LZ"** pins from Supabase into clickable, routable crowdsourced landing zones (with landowner permission & visual obstacle warnings).
+- **60 FPS Mobile Optimization Routine (`src/components/FlightMap.tsx`, `src/App.tsx`):**
+  - Replaced the slow per-airport DOM marker loop (which built 1 HTML marker + 1 Popup DOM tree per strip) with a **single GPU-accelerated MapLibre WebGL GeoJSON `circle` + `symbol` layer** (`airports-circle`, `airports-label`) with automatic label collision decluttering (`text-allow-overlap: false`) and lazy on-click popup creation.
+  - Added a 650-airport proximity LRU memory cap so phone RAM and offline caches stay fast and lean even on long cross-country planning sessions.
+
+## How to Apply v13 to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v13-nationwide-airports-optimized.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (leave `package.json`, `api/`, `vercel.json`, and `index.html` untouched).
+3. Commit and push to `main` — Vercel will auto-deploy v13.
+
+---
+
+# FlapMaps v12 — Multi-Aircraft Fleet, In-Preflight Aircraft Switcher & Evolving Aircraft Learning
+
+## What's New in v12 (Includes Everything from v5–v11)
+- **True Multi-Aircraft Fleet (`src/lib/flightPhysics.ts`, `src/components/HangarModal.tsx`):** Create, edit, switch between, and delete unlimited custom aircraft (each with its own unique ID, custom Tail # / name, FAA class rules, icon, livery, tank size, wingspan, and independent learning curve). Automatically migrates any v11 saved craft.
+- **Select, Edit, or Create Aircraft Inside the Preflight Checklist (`src/components/PreflightModal.tsx`, `src/App.tsx`):** Right at the top of **Preflight Risk Check** (before finishing the checklist and launching Travel Mode), switch between any saved aircraft in your fleet—instantly recalculating risk level, wind-corrected groundspeed, safe range, pitstops, and daylight/weather minimums—or tap **EDIT** / **+ NEW CRAFT** to jump into Hangar and return automatically back to Preflight.
+- **Evolving Per-Aircraft Intelligence (`src/lib/flightPhysics.ts`, `src/components/FuelCalibrationModal.tsx`, `src/components/LogbookModal.tsx`):**
+  - Each aircraft individually learns both its **real-world fuel burn factor (`0.75x–1.35x`)** and **observed real-world cruise speed (`learnedCruiseKts`)** over multiple logged flights, progressing from `SPEC BASELINE` → `LEARNING` → `DIALED IN (3+ FLTS)`.
+  - Learned cruise speed and fuel burn automatically feed into your wind triangle, ETA, GPH, and safe-range ring on future flights.
+  - Built-in **Sim Protection**: Test Flight Sim runs default **learning OFF** (with a manual toggle) so practice runs never skew your real aircraft's learned numbers.
+  - **Per-Aircraft Logbook Filter**: Filter your Pilot Logbook by **All Aircraft** or any individual plane in your fleet to inspect miles, real MPG/GPH, and places visited.
+
+## How to Apply v12 to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v12-fleet-and-learning.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (leave `package.json`, `api/`, `vercel.json`, and `index.html` untouched).
+3. Commit and push to `main` — Vercel will auto-deploy v12.
+
+---
+
+# FlapMaps v11 — Pilot Logbook, Saved Hangar Specs, Fixed Number Inputs & Compact Map Key
+
+## What's New in v11 (Includes Everything from v5–v10)
+- **Fixed "Can't Delete First Digit" Number Inputs (`HangarModal.tsx`, `PersonalLzModal.tsx`, `PreflightModal.tsx`, `FuelCalibrationModal.tsx`):** Every numeric spec box (Cruise Speed, Fuel Burn, Wingspan, Main/Aux Tank, Glide Ratio, Runway Length, Weather) now uses clean string editing with mobile decimal/numeric keypads so you can backspace completely to empty and type a new number naturally without it snapping back.
+- **Permanent Saved Aircraft Hangar (`src/lib/flightPhysics.ts`, `src/App.tsx`):** Your custom aircraft name/tail #, speed, fuel burn, tank size, wingspan, glide ratio, icon, livery color, strobe setting, and heading cone now save permanently to device `localStorage` (and remember separate custom profiles per aircraft class across reloads).
+- **New Offline Pilot Logbook & Engine Efficiency Tracker (`src/lib/flightLogbook.ts`, `src/components/LogbookModal.tsx`):**
+  - Open from **Settings → Pilot Logbook & Efficiency** or directly inside **Hangar**.
+  - Tracks **Total Miles**, **Total Flight Time**, **Unique Places Visited (with visit counts)**, **Average Actual MPG / GPH**, and your active **Engine Efficiency Factor** (separate toggle for Real Flights vs. Test Flight Sim runs).
+  - Automatically prompts after each flight to log your route + actual remaining fuel (showing live MPG/GPH and updating your aircraft's rolling burn curve for future safe-range calculations), plus supports **+ LOG FLIGHT** manual entries and **CSV Export**.
+- **Compact Un-Overlapped Map Key & Phone Dock Polish (`src/components/FlightMap.tsx`, `src/components/DashCluster.tsx`):**
+  - Tapping **KEY** now opens a compact, scrollable centered modal sheet (`z-40`) with a tap-outside backdrop so `TRACK-UP` and `SATELLITE` never overlap the `X` close button or text.
+  - Tightened bottom dock padding so all 6 Travel Mode buttons (`PAUSE`, `15x`, `DIVERT`, `LZs`, `PITSTOP`, `REPORT`) fit cleanly without clipping `REPORT`, and kept the top-bar aircraft name readable in Travel Mode.
+
+## How to Apply v11 to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v11-logbook-fixes.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (includes new files `src/lib/flightLogbook.ts` and `src/components/LogbookModal.tsx`; leave `package.json`, `api/`, `vercel.json`, and `index.html` untouched).
+3. Commit and push to `main` — Vercel will auto-deploy v11.
+
+---
+
+# FlapMaps v10 — Integrated Full-Screen Map Cockpit HUD & Phone Back-Button Guard
+
+## What's New in v10 (Includes Everything from v5–v9)
+- **Full-Screen Map-First Cockpit (`src/components/DashCluster.tsx`, `src/index.css`):** Replaced the tall stacked telemetry header with a single ultra-slim top bar (`FLAPMAPS`, Aircraft selector, `SIM`/`END` or `GO`/`SIM`, **HUD Eye toggle**, and **Settings**), giving ~90%+ of the phone screen to the live moving map in both portrait and landscape.
+- **6 Floating Translucent Side HUD Cubes (`src/components/HudCubesOverlay.tsx`):** Integrates all flight instruments cleanly along the left and right edges of the map so the aircraft, heading cone, and green glide ring sit wide open in the center:
+  - **Left Stack:** `SPEED / CRUISE` (MPH, KT, heading, dist/ETA), `WIND` (KT, direction + rotating arrow, condition), `RANGE / FUEL` (MI, GAL, MPG, fuel bar + %, tap to mark refueled).
+  - **Right Stack:** `AGL HEIGHT` (FT, MSL, green Glide radius), tappable `NEAREST LZ / TARGET LZ` (opens Pitstops in flight or Departure Board in planning), `SUNRISE / SUNSET` (countdown, target time, Part 103 / VFR daylight legality).
+  - Includes a 1-tap **HUD Eye toggle** in the top bar and automatic compact sizing when rotated to landscape (`max-height: 520px`).
+- **Unified Bottom Cockpit Dock & Collision-Free Map Controls (`src/components/FlightMap.tsx`):**
+  - Floating top-center stack (clamped clear of `+ / -` zoom buttons) for the collapsible **TFR / Offline** pill, **Next-Turn Guidance** pill, and **Sim** badge.
+  - Upper-left **KEY** (Legend) button and upper-right **TRACK-UP / CHART / RE-CENTER** pills positioned cleanly above the side HUD cubes.
+  - Single-row floating bottom dock uniting `PAUSE/SIM`, `15x`, `DIVERT`, `★ LZs`, `PITSTOP`, and `REPORT` in Travel Mode (and `BOARD`, `PREFLIGHT & GO`, `★ LZs`, `REPORT` in Planning Mode) with zero overlap.
+- **Bulletproof Phone Back-Button Navigation Guard (`src/App.tsx`):** Pressing the Android hardware/gesture Back button NEVER closes FlapMaps—instead it steps cleanly back through open modals → open Settings/Pitstop/Report/Key sheets → mobile Departure Board drawer → Travel Mode/Sim back to Planning Map, and stays safely on the main map if a stray edge-swipe happens while panning.
+
+## How to Apply v10 to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v10-integrated-cockpit.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (leave `package.json`, `api/`, and `vercel.json` untouched).
+3. Commit and push to `main` — Vercel will auto-deploy v10.
+
+---
+
+# FlapMaps v9 — Mobile Cockpit HUD Declutter & Responsive Layout Fix
+
+## What's New in v9 (Includes Everything from v5–v8)
+- **Collapsible Mobile HUD (`src/components/DashCluster.tsx`):** On phones (`< 768px`), telemetry collapses by default into a sleek 1-line live split-flap strip (AGL/SPD, WIND/AGL, RANGE, SUNRISE/SUNSET) with a **GAUGES / HIDE** toggle so the moving map stays open and usable.
+- **No Right-Edge Header Overflow (`src/components/DashCluster.tsx`):** Fixed flex wrapping/truncation on the aircraft selector, hid the duplicate top `RISK CHECK & GO` button on phones (the bottom bar owns **PREFLIGHT & GO**), and clamped the Settings popover width to `max-w-[calc(100vw-1.5rem)]`.
+- **Balanced 2×2 Gauge Grid & Zero Text Collisions (`src/components/DashCluster.tsx`, `src/index.css`):** Fixed the orphaned slot next to Range/Fuel in Planning Mode, added flex gaps + `whitespace-nowrap` so `133.9 MI` and `5.0 GAL` never collide, tightened labels (`AGL HEIGHT`, `RANGE / FUEL`), and tucked split-flap side hinges clear of numbers.
+- **Single-Line Collapsible TFR / Offline Banner (`src/components/DashCluster.tsx`):** Compacts the unverified airspace/TFR warning into one tappable row that expands details on tap.
+- **Unclipped Mobile Departure Board Drawer (`src/App.tsx`):** Defaults collapsed to a slim bottom bar with route summary + 1-tap **PREFLIGHT & GO** on phones/tablets (`< 1024px`), expands with a sticky unclipped header + scrollable body, and reserves a minimum map height (`min-h-[160px]`) so the map can never be crushed to 0px.
+- **Clamped Mobile Map Overlays (`src/components/FlightMap.tsx`):** Prevents the planning hint pill and expanded Legend card from colliding with zoom controls or overflowing narrow screens.
+
+## How to Apply v9 to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v9-mobile-hud.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (leave `package.json`, `api/`, and `vercel.json` untouched).
+3. Commit and push to `main` — Vercel will auto-deploy v9.
+
+---
+
+# FlapMaps v8 — Backcountry & Personal LZs, Satellite View & Google Play Store (TWA) Ready
+
+## What's New in v8 (Includes Everything from v5–v7)
+
+### 1. Safe 3-Tier Off-Airport & Backcountry System
+- **Personal Saved LZs (`src/lib/personalLzs.ts`, `src/components/PersonalLzModal.tsx`):** Save your own private fields, meadows, or friendly-landowner strips strictly on your device (`localStorage`, never shared publicly). Requires confirming landowner permission and visual obstacle checks. Displays as purple **`★ CODE`** markers and integrates into Auto-Snap, In-Flight **PITSTOP**, and **DIVERT**.
+- **Satellite Imagery Toggle (`src/components/FlightMap.tsx`, `src/components/EmergencyDivertModal.tsx`):** Instant zero-flicker **Esri World Imagery** raster overlay (`SAT / CHART` button on the map, in Settings, and a 1-tap **Switch to Satellite View** button inside **Emergency Divert**) layered underneath airspace, route lines, and your green Engine-Out Glide Ring so pilots can visually pick clear fields in an emergency.
+- **Opt-In Backcountry Public LZs (`src/lib/flightRouter.ts`, `src/components/DashCluster.tsx`):** New **Settings → Backcountry Public LZs** toggle (default `OFF`) unlocks designated public USFS/BLM backcountry strips (`⛰ CODE`) while strictly excluding National Parks, USFWS Refuges, Wilderness Areas, and State Parks.
+- **Open LZ Pilot Pin Warning:** Clearly flags community Open LZ reports with *"Landowner permission & visual obstacle inspection required."*
+
+### 2. Phone Testing & Google Play Store (PWA / TWA) Readiness
+- **PWA Manifest + Crisp PNG Icons (`public/manifest.json`, `public/icons/`):** Generated `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` (80% safe-zone adaptive icon), and `apple-touch-icon.png` (180×180).
+- **Offline App-Shell Service Worker (`public/sw.js`, `src/main.tsx`):** Registers automatically in production for PWABuilder TWA compliance and offline phone launch—while keeping live aviation/weather/Supabase APIs network-only so offline flights never display fake-fresh airspace.
+- **Digital Asset Links Template (`public/.well-known/assetlinks.json`):** Ready to swap in your Play Console App Signing SHA-256 fingerprint so the Chrome address bar disappears in fullscreen TWA mode.
+- **Mobile Cockpit UX (`src/index.css`, `src/App.tsx`):** Uses `100dvh` + `env(safe-area-inset-*)` padding for notched phones/gesture bars, disables accidental pull-to-refresh (`overscroll-behavior: none`), and intercepts the Android hardware/gesture **Back** button to close open modals instead of exiting the app mid-flight.
+
+## How to Apply to `goopman7/FlapMaps`
+1. Unzip **`FlapMaps-v8-playstore-ready.zip`**.
+2. Replace `src/` and `public/` inside the root of `goopman7/FlapMaps` (leave `package.json`, `api/`, and `vercel.json` untouched).
+3. Add these 4 lines inside `<head>` of your `index.html` (if not already present):
+```html
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#0e5a6d" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+```
+4. Run `supabase/flapmaps_v7_security.sql` once in your Supabase SQL Editor (if you haven't already).
+5. Commit and push to `main` — Vercel will auto-deploy v8. Then follow **`PLAYSTORE_CHECKLIST.md`** to test on phones and package your `.aab` for Google Play!

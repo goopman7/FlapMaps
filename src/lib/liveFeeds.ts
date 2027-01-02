@@ -628,3 +628,254 @@ export async function searchFaaAirportsNationwide(queryText: string): Promise<Pi
     return [];
   }
 }
+
+export interface GeocodedPlaceResult {
+  id: string;
+  label: string;
+  subtitle: string;
+  lat: number;
+  lon: number;
+  source: 'gps' | 'photon' | 'nominatim';
+}
+
+const geocodeCache = new Map<string, GeocodedPlaceResult[]>();
+
+/**
+ * Parses decimal GPS ("34.5653, -83.5450"), hemisphere decimal ("34.5653N 83.5450W"),
+ * DMS ("34°33'55.1\"N 83°32'42.0\"W"), or pasted Google/Apple Maps links.
+ * Works 100% offline.
+ */
+export function parseDestinationCoordinates(
+  raw: string
+): { lat: number; lon: number; label: string } | null {
+  const txt = raw.trim();
+  if (!txt) return null;
+
+  // 1. DMS format: 34°33'55.1"N 83°32'42.0"W
+  const dmsRegex =
+    /(\d{1,3})[°\s]+(\d{1,2})['′\s]+(\d{1,2}(?:\.\d+)?)["″\s]*([NSns])[\s,]+(\d{1,3})[°\s]+(\d{1,2})['′\s]+(\d{1,2}(?:\.\d+)?)["″\s]*([EWew])/;
+  const dms = txt.match(dmsRegex);
+  if (dms) {
+    let lat = parseFloat(dms[1]) + parseFloat(dms[2]) / 60 + parseFloat(dms[3]) / 3600;
+    let lon = parseFloat(dms[5]) + parseFloat(dms[6]) / 60 + parseFloat(dms[7]) / 3600;
+    if (dms[4].toUpperCase() === 'S') lat = -lat;
+    if (dms[8].toUpperCase() === 'W') lon = -lon;
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      const rLat = Number(lat.toFixed(5));
+      const rLon = Number(lon.toFixed(5));
+      return { lat: rLat, lon: rLon, label: `GPS ${rLat.toFixed(4)}, ${rLon.toFixed(4)}` };
+    }
+  }
+
+  // 2. Google Maps / Apple Maps URL patterns (@lat,lon or ?q=lat,lon or ll=lat,lon or !3dlat!4dlon)
+  const mapUrlMatch =
+    txt.match(/(?:@|[?&](?:q|ll)=)(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/) ||
+    txt.match(/!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+  if (mapUrlMatch) {
+    const lat = parseFloat(mapUrlMatch[1]);
+    const lon = parseFloat(mapUrlMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      const rLat = Number(lat.toFixed(5));
+      const rLon = Number(lon.toFixed(5));
+      return { lat: rLat, lon: rLon, label: `GPS ${rLat.toFixed(4)}, ${rLon.toFixed(4)}` };
+    }
+  }
+
+  // 3. Decimal with N/S & E/W suffixes: "34.5653N 83.5450W"
+  const hemiMatch = txt.match(
+    /^(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([NSns])[\s,]+(-?\d{1,3}(?:\.\d+)?)\s*°?\s*([EWew])$/
+  );
+  if (hemiMatch) {
+    let lat = Math.abs(parseFloat(hemiMatch[1]));
+    let lon = Math.abs(parseFloat(hemiMatch[3]));
+    if (hemiMatch[2].toUpperCase() === 'S') lat = -lat;
+    if (hemiMatch[4].toUpperCase() === 'W') lon = -lon;
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      const rLat = Number(lat.toFixed(5));
+      const rLon = Number(lon.toFixed(5));
+      return { lat: rLat, lon: rLon, label: `GPS ${rLat.toFixed(4)}, ${rLon.toFixed(4)}` };
+    }
+  }
+
+  // 4. Plain decimal pair: "34.5653, -83.5450" or "34.5653 -83.5450"
+  // Require decimal point or comma so street numbers/zip codes are never misparsed as GPS
+  const plainMatch = txt.match(/^(-?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (plainMatch && (txt.includes('.') || txt.includes(','))) {
+    let lat = parseFloat(plainMatch[1]);
+    let lon = parseFloat(plainMatch[2]);
+    if (Math.abs(lat) > 90 && Math.abs(lon) <= 90) {
+      const tmp = lat;
+      lat = lon;
+      lon = tmp;
+    }
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      const rLat = Number(lat.toFixed(5));
+      const rLon = Number(lon.toFixed(5));
+      return { lat: rLat, lon: rLon, label: `GPS ${rLat.toFixed(4)}, ${rLon.toFixed(4)}` };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Geocodes a city, street address, landmark, or GPS coordinate into map coordinates.
+ * Uses Komoot Photon first; optionally falls back to OSM Nominatim ONLY on explicit submit
+ * (per OSMF Nominatim usage policy forbidding keystroke autocomplete).
+ */
+export async function geocodePlaceDestination(
+  queryText: string,
+  biasLat?: number,
+  biasLon?: number,
+  allowNominatimFallback = true
+): Promise<GeocodedPlaceResult[]> {
+  const cleaned = queryText.trim();
+  if (cleaned.length < 2) return [];
+
+  const directGps = parseDestinationCoordinates(cleaned);
+  if (directGps) {
+    return [
+      {
+        id: `gps-${directGps.lat}-${directGps.lon}`,
+        label: directGps.label,
+        subtitle: 'Exact GPS coordinates — will snap to nearest airport or landing zone',
+        lat: directGps.lat,
+        lon: directGps.lon,
+        source: 'gps',
+      },
+    ];
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
+
+  const cacheKey = `${cleaned.toLowerCase()}|${allowNominatimFallback ? 'sub' : 'auto'}`;
+  const cached = geocodeCache.get(cacheKey);
+  if (cached) return cached;
+
+  const results: GeocodedPlaceResult[] = [];
+  const seenKeys = new Set<string>();
+
+  // 1. Primary: Komoot Photon (OpenStreetMap-based, CORS-friendly)
+  try {
+    const pParams = new URLSearchParams({
+      q: cleaned,
+      limit: '6',
+      lang: 'en',
+    });
+    if (
+      typeof biasLat === 'number' &&
+      typeof biasLon === 'number' &&
+      Number.isFinite(biasLat) &&
+      Number.isFinite(biasLon)
+    ) {
+      pParams.set('lat', biasLat.toFixed(3));
+      pParams.set('lon', biasLon.toFixed(3));
+    }
+
+    const pJson = (await fetchJsonWithTimeout(
+      `https://photon.komoot.io/api?${pParams.toString()}`,
+      5000
+    )) as {
+      features?: Array<{
+        geometry?: { coordinates?: [number, number] };
+        properties?: {
+          osm_id?: number;
+          name?: string;
+          housenumber?: string;
+          street?: string;
+          city?: string;
+          county?: string;
+          state?: string;
+          postcode?: string;
+          country?: string;
+          osm_value?: string;
+        };
+      }>;
+    };
+
+    for (const feat of pJson?.features ?? []) {
+      const coords = feat?.geometry?.coordinates;
+      if (!coords || coords.length < 2) continue;
+      const lon = Number(coords[0]);
+      const lat = Number(coords[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      const p = feat.properties ?? {};
+      const streetLine = [p.housenumber, p.street].filter(Boolean).join(' ').trim();
+      const label = (p.name || streetLine || p.city || cleaned).trim();
+      const subParts = [
+        streetLine && streetLine !== label ? streetLine : '',
+        p.city && p.city !== label ? p.city : '',
+        p.state || p.county || '',
+        p.postcode || '',
+        p.country || '',
+      ].filter(Boolean);
+      const key = `${lat.toFixed(3)},${lon.toFixed(3)}:${label.toLowerCase()}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      results.push({
+        id: `photon-${p.osm_id ?? results.length}-${lat.toFixed(3)}`,
+        label,
+        subtitle: subParts.join(', ') || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+        lat: Number(lat.toFixed(5)),
+        lon: Number(lon.toFixed(5)),
+        source: 'photon',
+      });
+    }
+  } catch {
+    // Fall through to Nominatim backup on explicit submit
+  }
+
+  // 2. Fallback on explicit submit only: OpenStreetMap Nominatim (jsonv2)
+  if (results.length === 0 && allowNominatimFallback) {
+    try {
+      const nParams = new URLSearchParams({
+        q: cleaned,
+        format: 'jsonv2',
+        limit: '5',
+        addressdetails: '1',
+      });
+      const nJson = (await fetchJsonWithTimeout(
+        `https://nominatim.openstreetmap.org/search?${nParams.toString()}`,
+        5500
+      )) as Array<{
+        place_id?: number;
+        display_name?: string;
+        name?: string;
+        lat?: string;
+        lon?: string;
+      }>;
+
+      for (const item of Array.isArray(nJson) ? nJson : []) {
+        const lat = Number(item.lat);
+        const lon = Number(item.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const display = (item.display_name ?? '').trim();
+        const firstPart = display.split(',')[0]?.trim();
+        const label = (item.name || firstPart || cleaned).trim();
+        const rest = display.includes(',') ? display.slice(display.indexOf(',') + 1).trim() : '';
+        const key = `${lat.toFixed(3)},${lon.toFixed(3)}:${label.toLowerCase()}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        results.push({
+          id: `nom-${item.place_id ?? results.length}`,
+          label,
+          subtitle: rest || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
+          lat: Number(lat.toFixed(5)),
+          lon: Number(lon.toFixed(5)),
+          source: 'nominatim',
+        });
+      }
+    } catch {
+      // Offline or rate-limited
+    }
+  }
+
+  if (geocodeCache.size > 40) {
+    const oldest = geocodeCache.keys().next().value;
+    if (oldest) geocodeCache.delete(oldest);
+  }
+  if (results.length > 0) {
+    geocodeCache.set(cacheKey, results);
+  }
+  return results;
+}
