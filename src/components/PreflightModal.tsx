@@ -22,7 +22,18 @@ import {
   type FuelCalibrationStore,
   type WeatherConditions,
 } from '../lib/flightPhysics';
-import { formatMagneticVariation, type FeedVerificationStatus, type LiveMetarStation } from '../lib/liveFeeds';
+import {
+  formatMagneticVariation,
+  type FeedVerificationStatus,
+  type LiveMetarStation,
+  type LivePirepReport,
+  type LiveWeatherAdvisory,
+} from '../lib/liveFeeds';
+import {
+  getCurrentFaaChartCycle,
+  isOfflineVfrTilePackExpired,
+  type OfflineVfrTilePackMeta,
+} from '../lib/offlineCache';
 
 interface PreflightModalProps {
   profile: AircraftProfile;
@@ -36,6 +47,9 @@ interface PreflightModalProps {
   feedStatus: FeedVerificationStatus;
   weatherSourceLabel: string;
   nearestMetar: LiveMetarStation | null;
+  livePireps: LivePirepReport[];
+  liveAdvisories: LiveWeatherAdvisory[];
+  vfrTilePack: OfflineVfrTilePackMeta | null;
   gpsAccuracyFt: number | null;
   activeTfrHits: string[];
   isHeadwindExcessive: boolean;
@@ -60,6 +74,9 @@ export function PreflightModal({
   feedStatus,
   weatherSourceLabel,
   nearestMetar,
+  livePireps,
+  liveAdvisories,
+  vfrTilePack,
   gpsAccuracyFt,
   activeTfrHits,
   isHeadwindExcessive,
@@ -83,6 +100,8 @@ export function PreflightModal({
 
   const activeCal = getAircraftFuelCalibration(fuelCalStore, profile.id);
   const learningSummary = getAircraftLearningSummary(profile, activeCal);
+  const faaCycle = getCurrentFaaChartCycle();
+  const tilePackExpired = isOfflineVfrTilePackExpired(vfrTilePack);
   const densityAlt = computeDensityAltitudeFt(weather.fieldElevationFt, weather.tempC);
   const highDaWarning = densityAlt > weather.fieldElevationFt + 1500;
   const mtnHazard = assessMountainWindHazard(
@@ -348,6 +367,74 @@ export function PreflightModal({
             </div>
           </div>
         )}
+
+        {(liveAdvisories.length > 0 || livePireps.length > 0) && (
+          <div className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-xl p-2.5 text-[11px] font-mono space-y-1.5">
+            <div className="font-display font-bold uppercase text-[10.5px] tracking-wider text-[var(--aviation-red)]">
+              LIVE EN-ROUTE ADVISORIES &amp; PILOT REPORTS (NOAA)
+            </div>
+            {liveAdvisories.length > 0 && (
+              <div className="space-y-1">
+                {liveAdvisories.slice(0, 3).map((adv) => (
+                  <div
+                    key={adv.id}
+                    className={`p-1.5 rounded border text-[10px] ${
+                      adv.kind === 'SIGMET'
+                        ? 'bg-[var(--aviation-red)]/15 border-[var(--aviation-red)] text-[var(--aviation-red)]'
+                        : 'bg-[#f5b700]/18 border-[#d97706]'
+                    }`}
+                  >
+                    <strong>
+                      {adv.kind}: {adv.hazard}
+                    </strong>{' '}
+                    ({adv.altitudeLabel}) — {adv.summary}
+                  </div>
+                ))}
+              </div>
+            )}
+            {livePireps.length > 0 && (
+              <div className="space-y-1">
+                {livePireps.slice(0, 3).map((p) => (
+                  <div
+                    key={p.id}
+                    className={`p-1.5 rounded border text-[10px] ${
+                      p.reportType === 'UUA'
+                        ? 'bg-[var(--aviation-red)]/15 border-[var(--aviation-red)]'
+                        : 'bg-[var(--bg-panel)] border-[var(--border-bezel)]/40'
+                    }`}
+                  >
+                    <strong>
+                      {p.reportType === 'UUA' ? 'URGENT PIREP' : 'PIREP'} ({p.distanceMi} MI ·{' '}
+                      {p.aircraftType}
+                      {p.altitudeFt !== null ? ` · ${p.altitudeFt} FT` : ''})
+                    </strong>
+                    <div className="opacity-90 break-words mt-0.5">{p.rawOb}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div
+          className={`text-[10.5px] font-mono p-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
+            tilePackExpired
+              ? 'bg-[var(--aviation-red)]/15 border-[var(--aviation-red)] text-[var(--aviation-red)] font-bold'
+              : 'bg-[var(--bg-chassis)] border-[var(--border-bezel)]/60'
+          }`}
+        >
+          <span>
+            FAA 56-Day VFR Cycle: <strong>{faaCycle.effectiveLabel}</strong> (expires{' '}
+            {faaCycle.expiresLabel} · {faaCycle.daysRemaining}d left)
+          </span>
+          <span>
+            {tilePackExpired
+              ? 'OFFLINE CHARTS EXPIRED — RE-CACHE'
+              : vfrTilePack
+                ? `Local VFR Pack: ${vfrTilePack.tileCount} tiles (~${vfrTilePack.approxMb} MB)`
+                : 'Tap OFFLINE PACK on Route Board before takeoff'}
+          </span>
+        </div>
 
         {(typeof weather.wind80mKts === 'number' || typeof weather.wind120mKts === 'number') && (
           <div className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-xl p-2.5 text-[11px] font-mono space-y-1.5">

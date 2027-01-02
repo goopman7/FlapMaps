@@ -1076,3 +1076,179 @@ export async function geocodePlaceDestination(
   }
   return results;
 }
+
+
+export interface LivePirepReport {
+  id: string;
+  reportType: 'UA' | 'UUA';
+  rawOb: string;
+  aircraftType: string;
+  altitudeFt: number | null;
+  turbulence: string;
+  icing: string;
+  distanceMi: number;
+  obsTimeIso: string;
+}
+
+export interface LiveWeatherAdvisory {
+  id: string;
+  kind: 'SIGMET' | 'G-AIRMET';
+  hazard: string;
+  severity: string;
+  altitudeLabel: string;
+  summary: string;
+}
+
+export interface LivePirepAdvisoryResult {
+  pireps: LivePirepReport[];
+  advisories: LiveWeatherAdvisory[];
+  fetchedAtIso: string;
+}
+
+/**
+ * Fetches live NOAA AviationWeather.gov PIREPs & active CONUS G-AIRMETs / SIGMETs near (lat, lon).
+ */
+export async function fetchLivePirepsAndAdvisories(
+  lat: number,
+  lon: number
+): Promise<LivePirepAdvisoryResult | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  const distMi = (aLat: number, aLon: number, bLat: number, bLon: number): number => {
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const dLat = toRad(bLat - aLat);
+    const dLon = toRad(bLon - aLon);
+    const h =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLon / 2) ** 2;
+    return 2 * 3958.8 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  };
+
+  const minLat = (lat - 1.4).toFixed(3);
+  const minLon = (lon - 1.6).toFixed(3);
+  const maxLat = (lat + 1.4).toFixed(3);
+  const maxLon = (lon + 1.6).toFixed(3);
+  const bbox = `${minLat},${minLon},${maxLat},${maxLon}`;
+
+  const [pirepRes, advRes] = await Promise.allSettled([
+    fetchJsonWithTimeout(`/api/flight-data?type=pirep&bbox=${encodeURIComponent(bbox)}`, 8000),
+    fetchJsonWithTimeout('/api/flight-data?type=advisory', 8500),
+  ]);
+
+  const pireps: LivePirepReport[] = [];
+  const advisories: LiveWeatherAdvisory[] = [];
+
+  if (pirepRes.status === 'fulfilled') {
+    const payload = pirepRes.value as { data?: Array<Record<string, unknown>> };
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const rLat = Number(r.lat);
+      const rLon = Number(r.lon);
+      const rawOb = String(r.rawOb ?? '').trim();
+      if (!rawOb || !Number.isFinite(rLat) || !Number.isFinite(rLon)) continue;
+      const d = distMi(lat, lon, rLat, rLon);
+      if (d > 120) continue;
+      const rawType = String(r.pirepType ?? r.reportType ?? 'UA').toUpperCase();
+      const fl = Number(r.fltLvl);
+      const turb = [r.tbInt1, r.tbType1].filter(Boolean).join(' ').trim();
+      const icg = [r.icgInt1, r.icgType1].filter(Boolean).join(' ').trim();
+
+      pireps.push({
+        id: String(r.airepId ?? `pirep-${i}`),
+        reportType: rawType.includes('UUA') ? 'UUA' : 'UA',
+        rawOb,
+        aircraftType: String(r.acType ?? 'ACFT').trim(),
+        altitudeFt: Number.isFinite(fl) ? Math.round(fl * 100) : null,
+        turbulence: turb,
+        icing: icg,
+        distanceMi: Math.round(d * 10) / 10,
+        obsTimeIso: String(r.obsTime ?? new Date().toISOString()),
+      });
+    }
+    pireps.sort((a, b) => {
+      if (a.reportType !== b.reportType) return a.reportType === 'UUA' ? -1 : 1;
+      return a.distanceMi - b.distanceMi;
+    });
+  }
+
+  const coordsNearPoint = (coords: unknown): boolean => {
+    if (!Array.isArray(coords) || coords.length === 0) return false;
+    let cMinLat = Infinity;
+    let cMaxLat = -Infinity;
+    let cMinLon = Infinity;
+    let cMaxLon = -Infinity;
+    for (const pt of coords as Array<Record<string, unknown>>) {
+      const pLat = Number(pt?.lat);
+      const pLon = Number(pt?.lon);
+      if (Number.isFinite(pLat) && Number.isFinite(pLon)) {
+        if (pLat < cMinLat) cMinLat = pLat;
+        if (pLat > cMaxLat) cMaxLat = pLat;
+        if (pLon < cMinLon) cMinLon = pLon;
+        if (pLon > cMaxLon) cMaxLon = pLon;
+      }
+    }
+    if (!Number.isFinite(cMinLat)) return false;
+    return lat >= cMinLat - 0.6 && lat <= cMaxLat + 0.6 && lon >= cMinLon - 0.6 && lon <= cMaxLon + 0.6;
+  };
+
+  if (advRes.status === 'fulfilled') {
+    const payload = advRes.value as {
+      data?: {
+        gairmets?: Array<Record<string, unknown>>;
+        sigmets?: Array<Record<string, unknown>>;
+      };
+    };
+
+    const sigmets = Array.isArray(payload?.data?.sigmets) ? payload.data.sigmets : [];
+    const seen = new Set<string>();
+
+    for (let i = 0; i < sigmets.length; i++) {
+      const s = sigmets[i];
+      if (!coordsNearPoint(s.coords)) continue;
+      const hazard = String(s.hazard ?? s.airSigmetType ?? 'SIGMET').toUpperCase();
+      const key = `SIG-${hazard}-${String(s.altitudeLow1 ?? '')}-${String(s.altitudeHi1 ?? '')}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const low = s.altitudeLow1 != null ? `${s.altitudeLow1} FT` : 'SFC';
+      const hi = s.altitudeHi1 != null ? `${s.altitudeHi1} FT` : 'TOP';
+      advisories.push({
+        id: `sig-${i}`,
+        kind: 'SIGMET',
+        hazard,
+        severity: String(s.severity ?? 'SEVERE').toUpperCase(),
+        altitudeLabel: `${low}–${hi}`,
+        summary: String(s.rawAirSigmet ?? `${hazard} SIGMET active in corridor`).slice(0, 140),
+      });
+    }
+
+    const gairmets = Array.isArray(payload?.data?.gairmets) ? payload.data.gairmets : [];
+    for (let i = 0; i < gairmets.length; i++) {
+      const g = gairmets[i];
+      const fHour = Number(g.forecastHour ?? 0);
+      if (Number.isFinite(fHour) && fHour > 3) continue;
+      if (!coordsNearPoint(g.coords)) continue;
+      const hazard = String(g.hazard ?? g.product ?? 'G-AIRMET').toUpperCase();
+      const product = String(g.product ?? '').toUpperCase();
+      const low = g.base != null && g.base !== '' ? `FL${g.base}` : 'SFC';
+      const hi = g.top != null && g.top !== '' ? `FL${g.top}` : 'VERIFY';
+      const key = `GA-${product}-${hazard}-${low}-${hi}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      advisories.push({
+        id: `ga-${i}`,
+        kind: 'G-AIRMET',
+        hazard: product ? `${product} · ${hazard}` : hazard,
+        severity: String(g.severity ?? 'ADVISORY').toUpperCase(),
+        altitudeLabel: `${low}–${hi}`,
+        summary: String(g.due_to ?? `${hazard} advisory near corridor (fcst +${fHour}h)`),
+      });
+    }
+  }
+
+  return {
+    pireps: pireps.slice(0, 6),
+    advisories: advisories.slice(0, 6),
+    fetchedAtIso: new Date().toISOString(),
+  };
+}

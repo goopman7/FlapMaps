@@ -1,3 +1,20 @@
+# FlapMaps v20 — Hybrid Local Offline VFR Chart Packs, 56-Day FAA Currency, NEXRAD Radar & PIREPs/G-AIRMETs
+
+## What's New in v20
+1. **Best-of-Both-Worlds On-Device Local Storage (`src/lib/offlineCache.ts`, `public/sw.js`, `src/App.tsx`):**
+   - **Range tracker, route waypoints, fuel calibration, aircraft hangar, personal LZs, and flight logbook** remain in fast synchronous `localStorage`.
+   - **Offline FAA VFR Sectional Chart Packs** download binary FAA Sectional tiles (zooms 8–12 along your route corridor, up to 240 tiles / ~12–18 MB) into on-device **Cache Storage (`flapmaps-vfr-tiles-v1`)**, avoiding the 5 MiB `localStorage` crash limit while working 100% locally offline in Airplane Mode via `public/sw.js` (`flapmaps-shell-v20`).
+   - **Official 56-Day FAA VFR Chart Cycle Tracker:** Anchored to the real FAA effective schedule (`Dec 24, 2026` → `Feb 18, 2027` → every 56 days), showing days remaining and automatically flagging expired offline chart packs in red inside Preflight and on the Route Board.
+2. **Live NEXRAD Weather Radar Overlay (`src/components/FlightMap.tsx`):**
+   - Added a 1-tap **RADAR** button right beneath **FAA VFR** displaying live public-domain NOAA / Iowa Environmental Mesonet NEXRAD Base Reflectivity tiles (`nexrad-n0q-900913`).
+3. **Live Official NOAA PIREPs, G-AIRMETs & SIGMETs (`api/flight-data.ts` `v20.0`, `src/lib/liveFeeds.ts`, `src/App.tsx`, `src/components/PreflightModal.tsx`):**
+   - Extended `api/flight-data.ts` with edge-cached `?type=pirep` and `?type=advisory` (CONUS G-AIRMETs + SIGMETs) endpoints.
+   - Displays nearby Urgent/Routine PIREPs and active corridor G-AIRMETs/SIGMETs inside Preflight.
+4. **Airport Runway / Frequency / Diagram Quick Link (`src/components/FlightMap.tsx`):**
+   - Every FAA public airport popup now includes a 1-tap **FAA RUNWAYS / FREQS / DIAGRAM** link for fast cross-checking of runway headings, pattern altitudes, AWOS/ASOS frequencies, and airport diagrams.
+
+---
+
 # FlapMaps v19 — Official FAA VFR Sectional Charts, Special Use Airspace (SUA) & Live NOAA METARs
 
 ## What's New in v19

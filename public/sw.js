@@ -1,4 +1,5 @@
-const CACHE_NAME = 'flapmaps-shell-v19';
+const CACHE_NAME = 'flapmaps-shell-v20';
+const VFR_TILE_CACHE = 'flapmaps-vfr-tiles-v1';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',
@@ -20,7 +21,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k !== CACHE_NAME && k !== VFR_TILE_CACHE).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -32,7 +33,28 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // SAFETY: Never serve stale cached responses for live FAA/weather/Supabase/airfield APIs
+  // OFFLINE VFR CHARTS: Serve pilot-downloaded FAA VFR Sectional tiles from local Cache Storage aloft
+  if (
+    url.hostname === 'tiles.arcgis.com' &&
+    url.pathname.includes('/VFR_Sectional/MapServer/tile/')
+  ) {
+    event.respondWith(
+      caches.open(VFR_TILE_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((resp) => {
+            if (resp && resp.ok) {
+              cache.put(req, resp.clone()).catch(() => {});
+            }
+            return resp;
+          });
+        })
+      )
+    );
+    return;
+  }
+
+  // SAFETY: Never serve stale cached responses for live FAA/weather/radar/Supabase/airfield APIs
   if (
     url.pathname.startsWith('/api/') ||
     url.hostname.includes('supabase.co') ||
@@ -40,7 +62,8 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('overpass-api.de') ||
     url.hostname.includes('arcgis.com') ||
     url.hostname.includes('photon.komoot.io') ||
-    url.hostname.includes('nominatim.openstreetmap.org')
+    url.hostname.includes('nominatim.openstreetmap.org') ||
+    url.hostname.includes('mesonet.agron.iastate.edu')
   ) {
     return;
   }

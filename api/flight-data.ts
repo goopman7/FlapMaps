@@ -1,5 +1,5 @@
-// FlapMaps — Vercel Serverless Aviation Data Proxy (api/flight-data.ts) [v19.0]
-// Proxies and edge-caches public-domain FAA & NOAA feeds: airspace | tfr | metar | nws
+// FlapMaps — Vercel Serverless Aviation Data Proxy (api/flight-data.ts) [v20.0]
+// Proxies and edge-caches public-domain FAA & NOAA feeds: airspace | tfr | metar | pirep | advisory | nws
 
 interface ApiRequest {
   method?: string;
@@ -13,7 +13,7 @@ interface ApiResponse {
   end: () => void;
 }
 
-const PROXY_VERSION = 'v19.0';
+const PROXY_VERSION = 'v20.0';
 const USER_AGENT = 'FlapMaps-VFR/1.0 (https://flapmaps.vercel.app)';
 
 function getParam(
@@ -392,6 +392,96 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       });
     }
 
+
+    // -------------------------------------------------------------------------
+    // 3B. NOAA AviationWeather.gov Live Pilot Reports (PIREPs)
+    // -------------------------------------------------------------------------
+    if (type === 'pirep') {
+      const bbox = getParam(req.query, 'bbox').trim();
+      const params = new URLSearchParams({ format: 'json', age: '3' });
+      if (bbox) params.set('bbox', bbox);
+
+      const url = `https://aviationweather.gov/api/data/pirep?${params.toString()}`;
+      const upstream = await fetchWithTimeout(url, 7000);
+
+      if (upstream.status === 204) {
+        res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=300');
+        return res.status(200).json({
+          proxyVersion: PROXY_VERSION,
+          source: 'NOAA AviationWeather.gov PIREPs (Public Domain)',
+          fetchedAt,
+          data: [],
+        });
+      }
+
+      if (!upstream.ok) {
+        return res.status(502).json({
+          error: `PIREP feed error: ${upstream.status}`,
+          proxyVersion: PROXY_VERSION,
+          fetchedAt,
+        });
+      }
+
+      const data = await upstream.json();
+      res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=300');
+      return res.status(200).json({
+        proxyVersion: PROXY_VERSION,
+        source: 'NOAA AviationWeather.gov PIREPs (Public Domain)',
+        fetchedAt,
+        data: Array.isArray(data) ? data : [],
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 3C. NOAA AviationWeather.gov G-AIRMETs & CONUS SIGMETs
+    // -------------------------------------------------------------------------
+    if (type === 'advisory') {
+      const [gairRes, sigRes] = await Promise.allSettled([
+        fetchWithTimeout('https://aviationweather.gov/api/data/gairmet?format=json', 7500),
+        fetchWithTimeout('https://aviationweather.gov/api/data/airsigmet?format=json', 7500),
+      ]);
+
+      let gairmets: unknown[] = [];
+      let sigmets: unknown[] = [];
+      let anyOk = false;
+
+      if (gairRes.status === 'fulfilled') {
+        if (gairRes.value.status === 204) {
+          anyOk = true;
+        } else if (gairRes.value.ok) {
+          const parsed = await gairRes.value.json();
+          if (Array.isArray(parsed)) gairmets = parsed;
+          anyOk = true;
+        }
+      }
+
+      if (sigRes.status === 'fulfilled') {
+        if (sigRes.value.status === 204) {
+          anyOk = true;
+        } else if (sigRes.value.ok) {
+          const parsed = await sigRes.value.json();
+          if (Array.isArray(parsed)) sigmets = parsed;
+          anyOk = true;
+        }
+      }
+
+      if (!anyOk) {
+        return res.status(502).json({
+          error: 'Weather advisory feed unavailable',
+          proxyVersion: PROXY_VERSION,
+          fetchedAt,
+        });
+      }
+
+      res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+      return res.status(200).json({
+        proxyVersion: PROXY_VERSION,
+        source: 'NOAA AviationWeather.gov G-AIRMET / SIGMET (Public Domain)',
+        fetchedAt,
+        data: { gairmets, sigmets },
+      });
+    }
+
     // -------------------------------------------------------------------------
     // 4. NOAA National Weather Service (NWS) Point Forecast
     // -------------------------------------------------------------------------
@@ -458,7 +548,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     }
 
     return res.status(400).json({
-      error: 'Invalid type. Use airspace | tfr | metar | nws',
+      error: 'Invalid type. Use airspace | tfr | metar | pirep | advisory | nws',
       proxyVersion: PROXY_VERSION,
     });
   } catch (err) {

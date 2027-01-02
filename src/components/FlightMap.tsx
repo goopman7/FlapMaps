@@ -404,6 +404,7 @@ export const FlightMap = memo(function FlightMap({
   const [isFollowing, setIsFollowing] = useState(true);
   const [trackUp, setTrackUp] = useState(false);
   const [sectionalMap, setSectionalMap] = useState(false);
+  const [radarMap, setRadarMap] = useState(false);
   const [pitstopFilter, setPitstopFilter] = useState<'all' | 'fuel' | 'craft'>('all');
   const [feedBannerExpanded, setFeedBannerExpanded] = useState(false);
   const [styleVersion, setStyleVersion] = useState(0);
@@ -559,6 +560,11 @@ export const FlightMap = memo(function FlightMap({
           <button type="button" class="pitstop-btn" style="width:100%; padding:5px 8px; border-radius:6px; border:2px solid #1b1f24; background:${isPitStop ? '#d9381e' : '#f5b700'}; color:${isPitStop ? '#fff' : '#111317'}; font-weight:700; font-size:11px; cursor:pointer;">
             ${isPitStop ? 'REMOVE FUEL PITSTOP' : '+ ADD OPTIONAL FUEL PITSTOP'}
           </button>
+          ${
+            /^[A-Z0-9]{3,4}$/.test(stop.code)
+              ? `<a href="https://www.airnav.com/airport/${encodeURIComponent(stop.code)}" target="_blank" rel="noopener noreferrer" style="display:block; text-align:center; padding:4px 8px; border-radius:6px; border:1px solid #1b1f24; background:#e7decb; color:#111317; font-weight:700; font-size:10px; text-decoration:none;">FAA RUNWAYS / FREQS / DIAGRAM ↗</a>`
+              : ''
+          }
         </div>
       `;
 
@@ -858,6 +864,50 @@ export const FlightMap = memo(function FlightMap({
       map.setPaintProperty('faa-sectional-layer', 'raster-opacity', isNightHc ? 0.82 : 0.94);
     }
   }, [styleVersion, sectionalMap, isNightHc]);
+
+  // PERF EFFECT 0C: Live Public-Domain NEXRAD Base Reflectivity Weather Radar (Iowa Environmental Mesonet)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+
+    if (!map.getSource('nexrad-radar')) {
+      const fiveMinBucket = Math.floor(Date.now() / 300000);
+      map.addSource('nexrad-radar', {
+        type: 'raster',
+        tiles: [
+          `https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png?t=${fiveMinBucket}`,
+        ],
+        tileSize: 256,
+        maxzoom: 12,
+        attribution: 'NEXRAD Base Reflectivity — Iowa Environmental Mesonet / NOAA',
+      });
+    }
+
+    if (!map.getLayer('nexrad-radar-layer')) {
+      const beforeLayerId = map.getLayer('live-airspace-fill')
+        ? 'live-airspace-fill'
+        : map.getLayer('hazard-fill')
+          ? 'hazard-fill'
+          : undefined;
+      map.addLayer(
+        {
+          id: 'nexrad-radar-layer',
+          type: 'raster',
+          source: 'nexrad-radar',
+          layout: {
+            visibility: radarMap ? 'visible' : 'none',
+          },
+          paint: {
+            'raster-opacity': isNightHc ? 0.72 : 0.62,
+          },
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setLayoutProperty('nexrad-radar-layer', 'visibility', radarMap ? 'visible' : 'none');
+      map.setPaintProperty('nexrad-radar-layer', 'raster-opacity', isNightHc ? 0.72 : 0.62);
+    }
+  }, [styleVersion, radarMap, isNightHc]);
 
   // PERF EFFECT 1: Static Hazard Zones — built ONCE per style/theme, NEVER rebuilt on aircraft movement!
   useEffect(() => {
@@ -2514,6 +2564,19 @@ export const FlightMap = memo(function FlightMap({
         >
           <Layers className="w-3.5 h-3.5" />
           {sectionalMap ? 'FAA VFR ON' : 'FAA VFR'}
+        </button>
+
+        <button
+          onClick={() => setRadarMap((v) => !v)}
+          title="Overlay live NOAA / IEM NEXRAD precipitation radar (updates every 5 minutes)"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            radarMap
+              ? 'bg-[#16a34a] text-white'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          {radarMap ? 'RADAR ON' : 'RADAR'}
         </button>
 
         {!isFollowing && (

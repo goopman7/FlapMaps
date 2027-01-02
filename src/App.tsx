@@ -118,7 +118,10 @@ import {
   fetchLiveAirspaceAndTfrs,
   fetchLiveWeatherAndTerrain,
   fetchNearestLiveMetar,
+  fetchLivePirepsAndAdvisories,
   type LiveMetarStation,
+  type LivePirepReport,
+  type LiveWeatherAdvisory,
   fetchNearbyAirportsNationwide,
   geocodePlaceDestination,
   parseDestinationCoordinates,
@@ -133,9 +136,14 @@ import {
   formatCacheAgeLabel,
   getOrCreateDeviceId,
   loadHiddenPinIds,
+  downloadCorridorVfrSectionalTiles,
+  getCurrentFaaChartCycle,
+  isOfflineVfrTilePackExpired,
   loadOfflineRouteCache,
+  loadOfflineVfrTilePackMeta,
   loadTermsAcceptance,
   saveOfflineRouteCache,
+  type OfflineVfrTilePackMeta,
   saveTermsAcceptance,
 } from './lib/offlineCache';
 import { loadPersonalLzs, savePersonalLzs } from './lib/personalLzs';
@@ -324,7 +332,11 @@ export default function App() {
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
   const [liveTfrs, setLiveTfrs] = useState<GeoJSON.FeatureCollection | null>(null);
   const [nearestMetar, setNearestMetar] = useState<LiveMetarStation | null>(null);
+  const [livePireps, setLivePireps] = useState<LivePirepReport[]>([]);
+  const [liveAdvisories, setLiveAdvisories] = useState<LiveWeatherAdvisory[]>([]);
   const [gpsAccuracyFt, setGpsAccuracyFt] = useState<number | null>(null);
+  const [vfrTilePack, setVfrTilePack] = useState<OfflineVfrTilePackMeta | null>(() => loadOfflineVfrTilePackMeta());
+  const [tileDownloadProgress, setTileDownloadProgress] = useState<{ done: number; total: number } | null>(null);
   const [discoveredAirports, setDiscoveredAirports] = useState<PitStop[]>([]);
   const [remoteSearchAirports, setRemoteSearchAirports] = useState<PitStop[]>([]);
   const [feedStatus, setFeedStatus] = useState<FeedVerificationStatus>('UNVERIFIED_OFFLINE');
@@ -667,6 +679,12 @@ export default function App() {
       fetchNearestLiveMetar(lat, lon).then((metar) => {
         if (!isMountedRef.current || reqId !== feedReqIdRef.current || !metar) return;
         setNearestMetar(metar);
+      });
+
+      fetchLivePirepsAndAdvisories(lat, lon).then((wxAdv) => {
+        if (!isMountedRef.current || reqId !== feedReqIdRef.current || !wxAdv) return;
+        setLivePireps(wxAdv.pireps);
+        setLiveAdvisories(wxAdv.advisories);
       });
 
       fetchLiveAirspaceAndTfrs(lat, lon).then((res) => {
@@ -2523,14 +2541,41 @@ export default function App() {
       showTimedMapToast(
         {
           severity: 'info',
-          badge: 'ROUTE CACHED FOR OFFLINE',
-          title: `${displayedRouteWaypoints.length} waypoints · ${mergedAirports.length} fields saved`,
-          subtitle: 'Route, CTAF frequencies, weather snapshot, & airspace saved to this device.',
-          vehicleLine: 'Available if cell service drops aloft (still check official FAA NOTAMs).',
+          badge: 'SAVING OFFLINE PACK...',
+          title: `${displayedRouteWaypoints.length} waypoints · ${mergedAirports.length} fields saved locally`,
+          subtitle: isOffline
+            ? 'Offline corridor metadata saved to localStorage.'
+            : 'Downloading FAA VFR Sectional chart tiles for this corridor to on-device cache...',
+          vehicleLine: 'Range tracker & route stay in localStorage; binary chart tiles save to Cache Storage.',
         },
         undefined,
-        5000
+        4500
       );
+
+      if (!isOffline) {
+        setTileDownloadProgress({ done: 0, total: 1 });
+        downloadCorridorVfrSectionalTiles(displayedRouteWaypoints, (done, total) => {
+          if (isMountedRef.current) setTileDownloadProgress({ done, total });
+        }).then((meta) => {
+          if (!isMountedRef.current) return;
+          setTileDownloadProgress(null);
+          if (meta) {
+            setVfrTilePack(meta);
+            const cycle = getCurrentFaaChartCycle();
+            showTimedMapToast(
+              {
+                severity: 'ok',
+                badge: 'OFFLINE VFR CHARTS READY',
+                title: `${meta.tileCount} FAA Sectional tiles cached (~${meta.approxMb} MB)`,
+                subtitle: `Cycle ${cycle.effectiveLabel} — valid ${cycle.daysRemaining}d (expires ${cycle.expiresLabel}).`,
+                vehicleLine: 'Tap FAA VFR on map to view charts aloft even without cell signal.',
+              },
+              undefined,
+              6000
+            );
+          }
+        });
+      }
     }
   }, [
     aircraft.id,
@@ -2543,6 +2588,7 @@ export default function App() {
     weather,
     liveAirspace,
     liveTfrs,
+    isOffline,
     showTimedMapToast,
   ]);
 
@@ -2951,6 +2997,9 @@ export default function App() {
           feedStatus={feedStatus}
           weatherSourceLabel={weatherSourceLabel}
           nearestMetar={nearestMetar}
+          livePireps={livePireps}
+          liveAdvisories={liveAdvisories}
+          vfrTilePack={vfrTilePack}
           gpsAccuracyFt={gpsAccuracyFt}
           activeTfrHits={activeTfrHits}
           isHeadwindExcessive={windTriangle.isHeadwindExcessive}
@@ -3399,7 +3448,17 @@ export default function App() {
                   className="py-1.5 px-2 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] hover:bg-[var(--tower-teal)]/15 font-display text-[11px] font-bold uppercase tracking-wide cursor-pointer flex items-center justify-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5 text-[var(--radar-green)] shrink-0" />
-                  <span className="truncate">{offlineCacheLabel ? `CACHE (${offlineCacheLabel})` : 'OFFLINE CACHE'}</span>
+                  <span className="truncate">
+                    {tileDownloadProgress
+                      ? `CHARTS ${tileDownloadProgress.done}/${tileDownloadProgress.total}`
+                      : vfrTilePack && isOfflineVfrTilePackExpired(vfrTilePack)
+                        ? 'CHARTS EXPIRED'
+                        : vfrTilePack
+                          ? `OFFLINE (${vfrTilePack.tileCount}T)`
+                          : offlineCacheLabel
+                            ? `CACHE (${offlineCacheLabel})`
+                            : 'OFFLINE PACK'}
+                  </span>
                 </button>
                 <button
                   onClick={() => setShowPersonalLzModal(true)}
