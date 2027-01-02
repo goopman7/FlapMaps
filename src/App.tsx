@@ -12,6 +12,7 @@ import {
   Radio,
   RotateCcw,
   Search,
+  Share2,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -93,6 +94,7 @@ import {
   saveFlightLogbook,
   type FlightLogEntry,
 } from './lib/flightLogbook';
+import { exportRouteToGpx } from './lib/gpxExport';
 import {
   BACKCOUNTRY_PUBLIC_LZS,
   CROWDSOURCED_PUBLIC_LZS,
@@ -283,6 +285,7 @@ export default function App() {
   const [liveAltAglFt, setLiveAltAglFt] = useState<number>(1000);
   const [liveAltMslFt, setLiveAltMslFt] = useState<number>(2450);
   const [clockNow, setClockNow] = useState<Date>(() => new Date());
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
 
   // Modals
   const [showHangar, setShowHangar] = useState(false);
@@ -505,20 +508,44 @@ export default function App() {
 
   // Keep device screen awake while actively flying in Travel Mode
   useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (flightMode !== 'travel') return;
     let wakeLock: { release: () => Promise<void> } | null = null;
+    let active = true;
     const nav = navigator as unknown as {
       wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
     };
-    if (nav.wakeLock) {
+    const acquireLock = () => {
+      if (!active || !nav.wakeLock || document.visibilityState !== 'visible') return;
       nav.wakeLock
         .request('screen')
         .then((sentinel) => {
+          if (!active) {
+            sentinel.release().catch(() => {});
+            return;
+          }
           wakeLock = sentinel;
         })
         .catch(() => {});
-    }
+    };
+    acquireLock();
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') acquireLock();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
       wakeLock?.release().catch(() => {});
     };
   }, [flightMode]);
@@ -2647,6 +2674,81 @@ export default function App() {
   const handleClearSearchedTarget = useCallback(() => setSearchedTarget(null), []);
   const handleRequestReportPin = useCallback((pin: CommunityPin) => setReportingPin(pin), []);
 
+  const handleExportRouteGpx = useCallback(() => {
+    const destLabel = snappedLandingZone
+      ? `${snappedLandingZone.code} ${snappedLandingZone.name}`
+      : `${destination[0].toFixed(3)}, ${destination[1].toFixed(3)}`;
+    exportRouteToGpx({
+      aircraftName: aircraft.name,
+      origin: position,
+      destination,
+      destinationLabel: destLabel,
+      waypoints: plannedRoute.waypoints,
+      pitStops: plannedRoute.selectedPitStops,
+      totalMiles: plannedRoute.totalMiles,
+    });
+    showTimedMapToast(
+      {
+        severity: 'ok',
+        badge: 'GPX 1.1 EXPORTED',
+        title: `Saved VFR route to ${destLabel}`,
+        subtitle: `${plannedRoute.totalMiles} MI · ${plannedRoute.selectedPitStops.length} pit stop(s)`,
+      },
+      undefined,
+      4000
+    );
+  }, [
+    aircraft.name,
+    destination,
+    plannedRoute.selectedPitStops,
+    plannedRoute.totalMiles,
+    plannedRoute.waypoints,
+    position,
+    showTimedMapToast,
+    snappedLandingZone,
+  ]);
+
+  const handleShareFlightPlan = useCallback(async () => {
+    const destLabel = snappedLandingZone
+      ? `${snappedLandingZone.code} — ${snappedLandingZone.name}`
+      : `${destination[0].toFixed(4)}, ${destination[1].toFixed(4)}`;
+    const stopsTxt = plannedRoute.selectedPitStops.length
+      ? `Pit stops: ${plannedRoute.selectedPitStops.map((s) => s.code).join(', ')}`
+      : 'Direct (no fuel stops)';
+    const summary = `FlapMaps VFR Plan (${aircraft.name})\nDest: ${destLabel}\nDistance: ${plannedRoute.totalMiles} MI (~${plannedRoute.estimatedHours} hrs)\n${stopsTxt}\nhttps://flapmaps.vercel.app`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `FlapMaps VFR Plan: ${destLabel}`, text: summary });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(summary);
+      showTimedMapToast(
+        {
+          severity: 'ok',
+          badge: 'PLAN COPIED',
+          title: 'VFR flight plan copied to clipboard',
+          subtitle: destLabel,
+        },
+        undefined,
+        3500
+      );
+    } catch {
+      // ignore clipboard restriction
+    }
+  }, [
+    aircraft.name,
+    destination,
+    plannedRoute.estimatedHours,
+    plannedRoute.selectedPitStops,
+    plannedRoute.totalMiles,
+    showTimedMapToast,
+    snappedLandingZone,
+  ]);
+
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
   // Keep back-button handler synced with the latest UI layer stack (no stale closures)
@@ -2733,6 +2835,11 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col flapmaps-safe-shell gap-1.5 overflow-hidden">
+      {!isOnline && (
+        <div className="px-2.5 py-1 rounded-lg bg-[#593b0d] border border-[#e5a922] text-[#fde3a3] font-mono text-[10px] font-bold text-center shrink-0">
+          OFFLINE · LIVE TFR &amp; WEATHER PAUSED — USING CACHED CORRIDOR &amp; LOCAL GPS
+        </div>
+      )}
       <Suspense fallback={null}>
       {!acceptedLegal && <LegalDisclaimerModal onAccept={handleAcceptTerms} />}
 
@@ -3284,6 +3391,25 @@ export default function App() {
                 <div className="opacity-70 text-[10px]">EST FLIGHT TIME</div>
                 <div className="font-bold text-base">{plannedRoute.estimatedHours} HRS</div>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportRouteGpx}
+                className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-display text-[10.5px] font-bold uppercase cursor-pointer hover:bg-[var(--tower-teal)]/15"
+              >
+                <Download className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                EXPORT GPX
+              </button>
+              <button
+                type="button"
+                onClick={handleShareFlightPlan}
+                className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg border border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-display text-[10.5px] font-bold uppercase cursor-pointer hover:bg-[var(--runway-yellow)]/20"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                SHARE PLAN
+              </button>
             </div>
 
             {activeTfrHits.length > 0 && (

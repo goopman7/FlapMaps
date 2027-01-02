@@ -389,6 +389,13 @@ export interface WeatherConditions {
   windGustKts: number;
   windDirectionDeg: number;
   visibilitySm: number;
+  /** Optional flying-altitude winds from Open-Meteo (80m ≈ 260 ft AGL, 120m ≈ 400 ft AGL) */
+  surfaceWindSpeedKts?: number;
+  surfaceWindDirectionDeg?: number;
+  wind80mKts?: number;
+  wind80mDirDeg?: number;
+  wind120mKts?: number;
+  wind120mDirDeg?: number;
 }
 
 export interface WindTriangleResult {

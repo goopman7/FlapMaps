@@ -1,3 +1,32 @@
+# FlapMaps v18 — Pilot Reliability, Flying-Altitude Winds, GPX Export & Social Cards
+
+## What's New in v18
+1. **Cockpit Crash Recovery (`src/components/ErrorBoundary.tsx`, `src/main.tsx`):**
+   - Wrapped the root `<App />` in an enamel-styled `ErrorBoundary` with **Reload Cockpit** and **Reset Cache & Reload** recovery buttons so WebGL or third-party feed hiccups never leave a blank screen.
+2. **Screen Wake-Lock Re-Acquire & Offline Banner (`src/App.tsx`):**
+   - Automatically re-acquires `navigator.wakeLock` on `visibilitychange` whenever a pilot switches back into FlapMaps during Travel Mode, and releases cleanly on exit.
+   - Added a live `online`/`offline` connectivity banner indicating when cached corridor mode is active.
+3. **Flying-Altitude Winds (Open-Meteo 80m & 120m AGL) (`src/lib/liveFeeds.ts`, `src/lib/flightPhysics.ts`, `src/components/PreflightModal.tsx`):**
+   - Fetches Open-Meteo `wind_speed_80m`, `wind_direction_80m` (~260 ft AGL) and `wind_speed_120m`, `wind_direction_120m` (~400 ft AGL) alongside 10m surface wind.
+   - Displays all three wind altitudes inside `PreflightModal` with 1-tap **Use 400ft Winds** / **Use Surface** buttons to update headwind and groundspeed calculations.
+4. **GPX 1.1 Route Export & 1-Tap Share Plan (`src/lib/gpxExport.ts`, `src/App.tsx`, `src/components/LogbookModal.tsx`):**
+   - Export any planned VFR route (departure, pitstops, destination, and waypoints) as a standard `.gpx` file, share a text flight summary via Web Share / clipboard, and export Logbook archives to GPX alongside CSV.
+5. **Social Preview Card (`public/og-card.png`, `public/robots.txt`):**
+   - Included a crisp 1200x630 `public/og-card.png`. Paste these Open Graph tags inside `<head>` of your repo's root `index.html` so Reddit, Facebook, and Discord link shares render the full preview card:
+```html
+<meta property="og:type" content="website" />
+<meta property="og:url" content="https://flapmaps.vercel.app/" />
+<meta property="og:title" content="FlapMaps — Part 103 Ultralight &amp; Paramotor VFR Planner" />
+<meta property="og:description" content="Supplemental VFR flight navigator with live glide rings, flying-altitude winds, airspace avoidance, and nearest-LZ search snapping." />
+<meta property="og:image" content="https://flapmaps.vercel.app/og-card.png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content="https://flapmaps.vercel.app/og-card.png" />
+```
+
+---
+
 # FlapMaps v17 — Legal Hardening & Google Play 2027 Compliance
 
 ## What's New in v17

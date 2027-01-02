@@ -14,6 +14,7 @@ import {
   summarizeLogbook,
   type FlightLogEntry,
 } from '../lib/flightLogbook';
+import { exportLogbookSummaryToGpx } from '../lib/gpxExport';
 import {
   formatDurationCompact,
   getAircraftFuelCalibration,
@@ -254,14 +255,24 @@ export function LogbookModal({
                 {addingManual ? 'CLOSE FORM' : '+ LOG FLIGHT'}
               </button>
               {visibleEntries.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-display text-[11px] font-bold uppercase cursor-pointer hover:bg-[var(--tower-teal)]/15"
-                >
-                  <Download className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
-                  CSV
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-display text-[11px] font-bold uppercase cursor-pointer hover:bg-[var(--tower-teal)]/15"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                    CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportLogbookSummaryToGpx(visibleEntries)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] font-display text-[11px] font-bold uppercase cursor-pointer hover:bg-[var(--tower-teal)]/15"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[var(--tower-teal)]" />
+                    GPX
+                  </button>
+                </>
               )}
             </div>
           </div>

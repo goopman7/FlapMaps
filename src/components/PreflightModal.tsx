@@ -273,6 +273,73 @@ export function PreflightModal({
           </span>
         </div>
 
+        {(typeof weather.wind80mKts === 'number' || typeof weather.wind120mKts === 'number') && (
+          <div className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-xl p-2.5 text-[11px] font-mono space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-display font-bold uppercase text-[10.5px] tracking-wider text-[var(--tower-teal)]">
+                FLYING-ALTITUDE WINDS (OPEN-METEO)
+              </span>
+              <div className="flex items-center gap-1">
+                {typeof weather.surfaceWindSpeedKts === 'number' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const spd = weather.surfaceWindSpeedKts!;
+                      const dir = weather.surfaceWindDirectionDeg ?? weather.windDirectionDeg;
+                      setWindSpdStr(String(spd));
+                      setWindDirStr(String(dir));
+                      onUpdateWeather({ ...weather, windSpeedKts: spd, windDirectionDeg: dir });
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-[var(--border-bezel)] bg-[var(--bg-panel)] text-[9.5px] font-bold cursor-pointer hover:bg-[var(--runway-yellow)] hover:text-[#111317]"
+                  >
+                    Use Surface
+                  </button>
+                )}
+                {typeof weather.wind120mKts === 'number' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const spd = weather.wind120mKts!;
+                      const dir = weather.wind120mDirDeg ?? weather.windDirectionDeg;
+                      setWindSpdStr(String(spd));
+                      setWindDirStr(String(dir));
+                      onUpdateWeather({ ...weather, windSpeedKts: spd, windDirectionDeg: dir });
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white text-[9.5px] font-bold cursor-pointer hover:brightness-110"
+                  >
+                    Use 400ft Winds
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+              <div className="p-1.5 rounded bg-[var(--bg-panel)] border border-[var(--border-bezel)]/40">
+                <div className="opacity-70 text-[9px]">SURFACE (33 FT)</div>
+                <div className="font-bold">
+                  {weather.surfaceWindDirectionDeg ?? weather.windDirectionDeg}° @{' '}
+                  {weather.surfaceWindSpeedKts ?? weather.windSpeedKts} KT
+                </div>
+              </div>
+              <div className="p-1.5 rounded bg-[var(--bg-panel)] border border-[var(--border-bezel)]/40">
+                <div className="opacity-70 text-[9px]">80M (~260 FT AGL)</div>
+                <div className="font-bold">
+                  {typeof weather.wind80mKts === 'number'
+                    ? `${weather.wind80mDirDeg ?? '---'}° @ ${weather.wind80mKts} KT`
+                    : 'N/A'}
+                </div>
+              </div>
+              <div className="p-1.5 rounded bg-[var(--bg-panel)] border border-[var(--border-bezel)]/40">
+                <div className="opacity-70 text-[9px]">120M (~400 FT AGL)</div>
+                <div className="font-bold">
+                  {typeof weather.wind120mKts === 'number'
+                    ? `${weather.wind120mDirDeg ?? '---'}° @ ${weather.wind120mKts} KT`
+                    : 'N/A'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {highDaWarning && (
           <div className="text-[11px] font-mono p-2 rounded-lg bg-[#f5b700]/25 border border-[#d97706]">
             <strong>High Density Altitude ({densityAlt} ft):</strong> Expect longer takeoff roll and

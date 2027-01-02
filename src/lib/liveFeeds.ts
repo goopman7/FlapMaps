@@ -141,6 +141,7 @@ export async function fetchLiveWeatherAndTerrain(
     const url =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
       `&current=temperature_2m,dew_point_2m,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility` +
+      `&hourly=wind_speed_80m,wind_direction_80m,wind_speed_120m,wind_direction_120m&forecast_hours=2` +
       `&wind_speed_unit=kn&timezone=auto`;
 
     const json = (await fetchJsonWithTimeout(url, 5500)) as {
@@ -153,6 +154,12 @@ export async function fetchLiveWeatherAndTerrain(
         wind_gusts_10m?: number;
         visibility?: number;
       };
+      hourly?: {
+        wind_speed_80m?: number[];
+        wind_direction_80m?: number[];
+        wind_speed_120m?: number[];
+        wind_direction_120m?: number[];
+      };
     };
 
     const cur = json?.current;
@@ -162,17 +169,32 @@ export async function fetchLiveWeatherAndTerrain(
     const visMeters = typeof cur.visibility === 'number' ? cur.visibility : 16093;
     const visibilitySm = Math.max(1, Math.min(15, Math.round(visMeters / 1609.34)));
 
+    const sfcSpd = Math.max(0, Math.round(cur.wind_speed_10m ?? 6));
+    const sfcDir = Math.round((((cur.wind_direction_10m ?? 270) % 360) + 360) % 360);
+    const w80Spd = json.hourly?.wind_speed_80m?.[0];
+    const w80Dir = json.hourly?.wind_direction_80m?.[0];
+    const w120Spd = json.hourly?.wind_speed_120m?.[0];
+    const w120Dir = json.hourly?.wind_direction_120m?.[0];
+
     const weather: WeatherConditions = {
       tempC: Math.round(cur.temperature_2m ?? 18),
       dewpointC: Math.round(cur.dew_point_2m ?? 10),
       fieldElevationFt: terrainElevationFt,
-      windSpeedKts: Math.max(0, Math.round(cur.wind_speed_10m ?? 6)),
+      windSpeedKts: sfcSpd,
       windGustKts: Math.max(
-        Math.round(cur.wind_speed_10m ?? 6),
+        sfcSpd,
         Math.round(cur.wind_gusts_10m ?? cur.wind_speed_10m ?? 8)
       ),
-      windDirectionDeg: Math.round((((cur.wind_direction_10m ?? 270) % 360) + 360) % 360),
+      windDirectionDeg: sfcDir,
       visibilitySm,
+      surfaceWindSpeedKts: sfcSpd,
+      surfaceWindDirectionDeg: sfcDir,
+      wind80mKts: typeof w80Spd === 'number' ? Math.max(0, Math.round(w80Spd)) : undefined,
+      wind80mDirDeg:
+        typeof w80Dir === 'number' ? Math.round(((w80Dir % 360) + 360) % 360) : undefined,
+      wind120mKts: typeof w120Spd === 'number' ? Math.max(0, Math.round(w120Spd)) : undefined,
+      wind120mDirDeg:
+        typeof w120Dir === 'number' ? Math.round(((w120Dir % 360) + 360) % 360) : undefined,
     };
 
     return {
