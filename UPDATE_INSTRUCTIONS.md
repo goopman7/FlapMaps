@@ -1,3 +1,32 @@
+# FlapMaps v16 — Custom Aviation Icons, Backlit Instrument Night Mode & Performance Optimization
+
+## What's New in v16
+1. **Code Splitting & Render Optimization (`src/App.tsx`, `src/components/FlightMap.tsx`, `src/utils/aircraftIcons.ts`):**
+   - Lazy-loaded all 10 modal dialogs via `React.lazy` + `Suspense` so Vite splits them into on-demand chunks for faster mobile startup.
+   - Wrapped `FlightMap` in `React.memo` and stabilized map & cockpit callback props with `useCallback` to eliminate redundant re-renders during background ticks and modal toggles.
+   - Added a stationary guard to `glide-ring` GeoJSON uploads (0-lag lockstep when moving, zero redundant GPU tessellations when stationary) and memoized generated aircraft SVG strings in `aircraftIcons.ts`.
+2. **Custom Duotone Aviation Icons & Backlit Instrument Polish (`src/components/AviationIcons.tsx`, `src/index.css`):**
+   - Added custom duotone `RunwaySurfaceIcon` (paved runway stripes, grass strip, backcountry mountain strip) and `CockpitSearchIcon` (reticle crosshair) inside map search controls, landing cards, and pitstop lists.
+   - Added warm incandescent gauge backlighting on split-flaps and HUD cubes in Night Mode plus tactile mechanical press feedback on cockpit controls.
+3. **Cache Bump:** Updated `public/sw.js` to `flapmaps-shell-v16` (all v14 destination search + v15 night mode + Play Store `assetlinks.json` updates preserved).
+
+---
+
+# FlapMaps v15 — Authentic Cockpit Night Mode & Avionics UI Polish
+
+## What's New in v15
+1. **True Cockpit Night Mode (`src/index.css`):**
+   - Replaced generic dark-slate/neon-cyan night styling with a matte obsidian + incandescent cockpit amber instrument palette (matching real night-vision-friendly flight deck lighting) and removed glowing cyan shadows on popups, zoom controls, and HUD cubes.
+   - Added subtle matte enamel micro-texture and tighter bezel discipline across `.enamel-plate` cards.
+2. **Restrained Controls & Terse Avionics Copy (`src/components/FlightMap.tsx`):**
+   - Unified the upper-left `SEARCH` trigger with the machined `KEY` / `CHART` / `TRACK-UP` bezel style so bright colors stay reserved for hazards, TFRs, and active actions.
+   - Shortened verbose HUD hints and banners (`SIM MODE · NO TX`, `CACHE · ...`, terse search hint) to read like real avionics.
+3. **Design Guardrails & Cache Bump:**
+   - Added `DESIGN.md` to lock in the cockpit palette and copy rules for future updates.
+   - Bumped `public/sw.js` cache to `flapmaps-shell-v15` (all v14 destination search + Play Store `assetlinks.json` updates preserved).
+
+---
+
 # FlapMaps v14 — Universal Map Destination Search (Always Nearest Airport / Landing Zone)
 
 ## What's New in v14

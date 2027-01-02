@@ -1,4 +1,4 @@
-const CACHE_NAME = 'flapmaps-shell-v14';
+const CACHE_NAME = 'flapmaps-shell-v16';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',

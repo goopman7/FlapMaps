@@ -25,21 +25,22 @@
 }
 
 [data-theme="night"] {
-  --bg-chassis: #0c1017;
-  --bg-panel: #151c27;
-  --border-bezel: #64748b;
-  --text-primary: #f8fafc;
-  --text-muted: #cbd5e1;
+  /* True civilian cockpit night-vision palette: matte obsidian + incandescent amber */
+  --bg-chassis: #0b0a09;
+  --bg-panel: #151310;
+  --border-bezel: #463d31;
+  --text-primary: #f2e8d5;
+  --text-muted: #b0a38e;
 
-  --flap-bg-top: #090d14;
-  --flap-bg-bottom: #04070b;
-  --flap-text: #ffffff;
-  --flap-hinge: #1e293b;
+  --flap-bg-top: #100e0c;
+  --flap-bg-bottom: #080706;
+  --flap-text: #f6ebd6;
+  --flap-hinge: #2a241d;
 
-  --tower-teal: #0ea5e9;
-  --runway-yellow: #ffd60a;
-  --aviation-red: #ff453a;
-  --radar-green: #30e87a;
+  --tower-teal: #b97a2c;
+  --runway-yellow: #e5a922;
+  --aviation-red: #dc2626;
+  --radar-green: #2f9e5b;
 }
 
 html, body, #root {
@@ -109,8 +110,14 @@ html, body, #root {
 
 .enamel-plate {
   background-color: var(--bg-panel);
-  border: 2px solid var(--border-bezel);
-  box-shadow: 0 3px 0 var(--border-bezel);
+  background-image: radial-gradient(rgba(0, 0, 0, 0.035) 1px, transparent 0);
+  background-size: 4px 4px;
+  border: 1.5px solid var(--border-bezel);
+  box-shadow: 0 2px 0 var(--border-bezel);
+}
+
+[data-theme="night"] .enamel-plate {
+  background-image: radial-gradient(rgba(242, 232, 213, 0.025) 1px, transparent 0);
 }
 
 .runway-stripe-caution {
@@ -169,55 +176,55 @@ html, body, #root {
 }
 
 [data-theme="night"] .maplibregl-popup-content {
-  background-color: #0f172a !important;
-  color: #f8fafc !important;
-  border: 2px solid #38bdf8 !important;
-  box-shadow: 0 0 18px rgba(56, 189, 248, 0.35), 0 8px 20px rgba(0, 0, 0, 0.8) !important;
+  background-color: #151310 !important;
+  color: #f2e8d5 !important;
+  border: 1.5px solid #b97a2c !important;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.82) !important;
 }
 
 [data-theme="night"] .maplibregl-popup-close-button {
-  color: #f8fafc !important;
+  color: #f2e8d5 !important;
 }
 
 [data-theme="night"] .maplibregl-popup-anchor-top .maplibregl-popup-tip {
-  border-bottom-color: #38bdf8 !important;
+  border-bottom-color: #b97a2c !important;
 }
 [data-theme="night"] .maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
-  border-top-color: #38bdf8 !important;
+  border-top-color: #b97a2c !important;
 }
 [data-theme="night"] .maplibregl-popup-anchor-left .maplibregl-popup-tip {
-  border-right-color: #38bdf8 !important;
+  border-right-color: #b97a2c !important;
 }
 [data-theme="night"] .maplibregl-popup-anchor-right .maplibregl-popup-tip {
-  border-left-color: #38bdf8 !important;
+  border-left-color: #b97a2c !important;
 }
 
-/* High-Contrast Night Mode MapLibre Zoom Controls & Attribution */
+/* Matte Cockpit Night Mode MapLibre Zoom Controls & Attribution */
 [data-theme="night"] .maplibregl-ctrl-group {
-  background-color: #0f172a !important;
-  border: 2px solid #38bdf8 !important;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.3) !important;
+  background-color: #151310 !important;
+  border: 1.5px solid #463d31 !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.72) !important;
 }
 
 [data-theme="night"] .maplibregl-ctrl-group button {
-  background-color: #0f172a !important;
-  border-color: #334155 !important;
+  background-color: #151310 !important;
+  border-color: #2e2820 !important;
 }
 
 [data-theme="night"] .maplibregl-ctrl-group button:hover {
-  background-color: #1e293b !important;
+  background-color: #221e18 !important;
 }
 
 [data-theme="night"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
-  filter: invert(1) brightness(1.4) !important;
+  filter: invert(0.92) sepia(0.25) saturate(1.1) !important;
 }
 
 [data-theme="night"] .maplibregl-ctrl-attrib {
-  background-color: rgba(15, 23, 42, 0.85) !important;
-  color: #cbd5e1 !important;
+  background-color: rgba(17, 15, 13, 0.88) !important;
+  color: #b0a38e !important;
 }
 [data-theme="night"] .maplibregl-ctrl-attrib a {
-  color: #7dd3fc !important;
+  color: #e5a922 !important;
 }
 
 /* Night High-Contrast Canvas Enhancement (boosts dark basemap visibility gently) */
@@ -264,14 +271,14 @@ html, body, #root {
 [data-theme="night"] .cockpit-cube {
   background: linear-gradient(
     to bottom,
-    rgba(9, 13, 22, 0.92) 0%,
-    rgba(9, 13, 22, 0.92) 49%,
-    rgba(2, 5, 10, 0.97) 50%,
-    rgba(4, 8, 15, 0.94) 52%,
-    rgba(4, 8, 15, 0.94) 100%
+    rgba(21, 19, 16, 0.94) 0%,
+    rgba(21, 19, 16, 0.94) 49%,
+    rgba(9, 8, 7, 0.98) 50%,
+    rgba(14, 12, 10, 0.95) 52%,
+    rgba(14, 12, 10, 0.95) 100%
   );
-  border-color: rgba(56, 189, 248, 0.42);
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.16), 0 6px 18px rgba(0, 0, 0, 0.7);
+  border-color: rgba(185, 122, 44, 0.52);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.72);
 }
 
 /* Hide scrollbars cleanly on compact horizontal bottom dock */
@@ -300,4 +307,27 @@ html, body, #root {
   .cockpit-cube-sub {
     font-size: 9px !important;
   }
+}
+
+
+/* ============================================================================
+ * v16 — BACKLIT INSTRUMENT NIGHT MODE & TACTILE MECHANICAL CONTROLS
+ * ============================================================================ */
+
+[data-theme="night"] .split-flap {
+  box-shadow:
+    inset 0 1px 0 rgba(242, 232, 213, 0.14),
+    inset 0 0 10px rgba(229, 169, 34, 0.08),
+    0 2px 0 var(--border-bezel);
+}
+
+[data-theme="night"] .cockpit-cube {
+  box-shadow:
+    inset 0 1px 0 rgba(242, 232, 213, 0.12),
+    inset 0 0 14px rgba(229, 169, 34, 0.07),
+    0 5px 16px rgba(0, 0, 0, 0.78);
+}
+
+.enamel-plate button:active:not(:disabled) {
+  transform: translateY(1px);
 }

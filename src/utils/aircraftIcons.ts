@@ -28,6 +28,8 @@ export const LIVERY_COLORS: { name: string; hex: string }[] = [
   { name: 'Vintage Cream', hex: '#f8fafc' },
 ];
 
+const _aircraftSvgCache = new Map<string, string>();
+
 export function getAircraftSvg(
   type: AircraftIconType,
   accentColor = '#f5b700',
@@ -36,7 +38,11 @@ export function getAircraftSvg(
   coneVisibility = 75,
   nightHighContrast = false
 ): string {
-  const strokeOutline = nightHighContrast ? '#ffffff' : '#0f172a';
+  const cacheKey = `${type}|${accentColor}|${size}|${showHeadingBeam ? 1 : 0}|${Math.round(coneVisibility)}|${nightHighContrast ? 1 : 0}`;
+  const cached = _aircraftSvgCache.get(cacheKey);
+  if (cached) return cached;
+
+  const strokeOutline = nightHighContrast ? '#f6ebd6' : '#111317';
   const strokeWidthBoost = nightHighContrast ? 2.4 : 2.1;
 
   const shapes: Record<AircraftIconType, string> = {
@@ -144,14 +150,17 @@ export function getAircraftSvg(
       : '';
 
   const shadowFilter = nightHighContrast
-    ? `drop-shadow(0 0 4px rgba(255,255,255,0.95)) drop-shadow(0 0 10px ${accentColor})`
+    ? `drop-shadow(0 0 3px rgba(246,235,214,0.9)) drop-shadow(0 2px 8px rgba(0,0,0,0.9))`
     : `drop-shadow(0 0 2.5px rgba(255,255,255,0.95)) drop-shadow(0 3px 6px rgba(0,0,0,0.75))`;
 
-  return `
+  const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 64 64"
          style="filter: ${shadowFilter}; overflow: visible;">
       ${headingBeam}
       ${shapes[type]}
     </svg>
   `;
+  if (_aircraftSvgCache.size > 60) _aircraftSvgCache.clear();
+  _aircraftSvgCache.set(cacheKey, svg);
+  return svg;
 }

@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -22,7 +22,6 @@ import {
   type WindowMode,
 } from './components/DashCluster';
 import { HudCubesOverlay } from './components/HudCubesOverlay';
-import { EmergencyDivertModal } from './components/EmergencyDivertModal';
 import {
   FlightMap,
   type CommunityPin,
@@ -31,18 +30,40 @@ import {
   type PilotReportType,
   type SearchedDestinationTarget,
 } from './components/FlightMap';
-import { FuelCalibrationModal } from './components/FuelCalibrationModal';
-import { HangarModal } from './components/HangarModal';
-import { LegalDisclaimerModal } from './components/LegalDisclaimerModal';
-import { LogbookModal } from './components/LogbookModal';
-import { Part103GuideModal } from './components/Part103GuideModal';
-import { PersonalLzModal } from './components/PersonalLzModal';
-import { PinReportModal, type PinModerationReason } from './components/PinReportModal';
-import { PreflightModal } from './components/PreflightModal';
-import {
-  SupportAndDataModal,
-  type BugReportCategory,
-} from './components/SupportAndDataModal';
+import type { PinModerationReason } from './components/PinReportModal';
+import type { BugReportCategory } from './components/SupportAndDataModal';
+
+// Code-split all modals into on-demand Vite chunks for faster initial mobile boot
+const EmergencyDivertModal = lazy(() =>
+  import('./components/EmergencyDivertModal').then((m) => ({ default: m.EmergencyDivertModal }))
+);
+const FuelCalibrationModal = lazy(() =>
+  import('./components/FuelCalibrationModal').then((m) => ({ default: m.FuelCalibrationModal }))
+);
+const HangarModal = lazy(() =>
+  import('./components/HangarModal').then((m) => ({ default: m.HangarModal }))
+);
+const LegalDisclaimerModal = lazy(() =>
+  import('./components/LegalDisclaimerModal').then((m) => ({ default: m.LegalDisclaimerModal }))
+);
+const LogbookModal = lazy(() =>
+  import('./components/LogbookModal').then((m) => ({ default: m.LogbookModal }))
+);
+const Part103GuideModal = lazy(() =>
+  import('./components/Part103GuideModal').then((m) => ({ default: m.Part103GuideModal }))
+);
+const PersonalLzModal = lazy(() =>
+  import('./components/PersonalLzModal').then((m) => ({ default: m.PersonalLzModal }))
+);
+const PinReportModal = lazy(() =>
+  import('./components/PinReportModal').then((m) => ({ default: m.PinReportModal }))
+);
+const PreflightModal = lazy(() =>
+  import('./components/PreflightModal').then((m) => ({ default: m.PreflightModal }))
+);
+const SupportAndDataModal = lazy(() =>
+  import('./components/SupportAndDataModal').then((m) => ({ default: m.SupportAndDataModal }))
+);
 import {
   type AircraftProfile,
   type FuelCalibrationStore,
@@ -2618,6 +2639,14 @@ export default function App() {
     }
   }, [returnToPreflight]);
 
+  // Stable memoized callbacks so React.memo(FlightMap) & DashCluster skip redundant re-renders
+  const handleToggleSatelliteMap = useCallback(() => setSatelliteMap((v) => !v), []);
+  const handleOpenPersonalLzs = useCallback(() => setShowPersonalLzModal(true), []);
+  const handleOpenPreflight = useCallback(() => setShowPreflight(true), []);
+  const handleToggleBoardCollapsed = useCallback(() => setBoardCollapsed((v) => !v), []);
+  const handleClearSearchedTarget = useCallback(() => setSearchedTarget(null), []);
+  const handleRequestReportPin = useCallback((pin: CommunityPin) => setReportingPin(pin), []);
+
   const showSideBoard = windowMode === 'full' && flightMode === 'planning';
 
   // Keep back-button handler synced with the latest UI layer stack (no stale closures)
@@ -2704,6 +2733,7 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col flapmaps-safe-shell gap-1.5 overflow-hidden">
+      <Suspense fallback={null}>
       {!acceptedLegal && <LegalDisclaimerModal onAccept={handleAcceptTerms} />}
 
       {showGuide && <Part103GuideModal onClose={() => setShowGuide(false)} />}
@@ -2852,6 +2882,7 @@ export default function App() {
           onDiscard={() => setFuelCalPrompt(null)}
         />
       )}
+      </Suspense>
 
       {windowMode !== 'pip' && (
         <DashCluster
@@ -2881,11 +2912,11 @@ export default function App() {
           audioAlertsEnabled={audioAlertsEnabled}
           onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
           onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
-          onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+          onToggleSatelliteMap={handleToggleSatelliteMap}
           onToggleHudVisible={() => setHudVisible((v) => !v)}
           onSetToolsOpen={setToolsOpen}
           onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
-          onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
+          onOpenPersonalLzs={handleOpenPersonalLzs}
           onOpenLogbook={() => setShowLogbook(true)}
           onToggleGps={() => setGpsEnabled((v) => !v)}
           onTogglePro={() => setProLayer((p) => !p)}
@@ -2905,7 +2936,7 @@ export default function App() {
             setReturnToPreflight(false);
             setShowHangar(true);
           }}
-          onOpenPreflight={() => setShowPreflight(true)}
+          onOpenPreflight={handleOpenPreflight}
           onOpenGuide={() => setShowGuide(true)}
           onEndTrip={handleEndTrip}
           onToggleSimulate={handleToggleSimulate}
@@ -2967,23 +2998,23 @@ export default function App() {
             onAddInFlightPitStop={handleAddInFlightPitStop}
             onGoDirectToPitStop={handleGoDirectToPitStop}
             onSubmitPilotReport={handleSubmitPilotReport}
-            onRequestReportPin={(pin) => setReportingPin(pin)}
-            onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+            onRequestReportPin={handleRequestReportPin}
+            onToggleSatelliteMap={handleToggleSatelliteMap}
             onCycleSimSpeed={handleCycleSimSpeed}
             onToggleSimulate={handleToggleSimulate}
             onEmergencyDivert={handleOpenEmergencyModal}
             onCancelDivert={handleCancelDivert}
             onEndTrip={handleEndTrip}
-            onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
-            onOpenPreflight={() => setShowPreflight(true)}
-            onToggleBoardCollapsed={() => setBoardCollapsed((v) => !v)}
+            onOpenPersonalLzs={handleOpenPersonalLzs}
+            onOpenPreflight={handleOpenPreflight}
+            onToggleBoardCollapsed={handleToggleBoardCollapsed}
             onSetLegendOpen={setLegendOpen}
             onSetSearchSheetOpen={setSearchSheetOpen}
             onSetPitstopSheetOpen={setPitstopSheetOpen}
             onSetReportSheetOpen={setReportSheetOpen}
             onSearchSelectAirport={handleSearchSelectAirport}
             onSearchSelectCoordinates={handleResolveSearchedDestination}
-            onClearSearchedTarget={() => setSearchedTarget(null)}
+            onClearSearchedTarget={handleClearSearchedTarget}
             onViewportBoundsChange={handleViewportBoundsChange}
           />
 
@@ -3036,11 +3067,11 @@ export default function App() {
                 audioAlertsEnabled={audioAlertsEnabled}
                 onToggleTheme={() => setTheme((t) => (t === 'day' ? 'night' : 'day'))}
                 onToggleNightHighContrast={() => setNightHighContrast((v) => !v)}
-                onToggleSatelliteMap={() => setSatelliteMap((v) => !v)}
+                onToggleSatelliteMap={handleToggleSatelliteMap}
                 onToggleHudVisible={() => setHudVisible((v) => !v)}
                 onSetToolsOpen={setToolsOpen}
                 onToggleBackcountryLzs={() => setIncludeBackcountryLzs((v) => !v)}
-                onOpenPersonalLzs={() => setShowPersonalLzModal(true)}
+                onOpenPersonalLzs={handleOpenPersonalLzs}
                 onOpenLogbook={() => setShowLogbook(true)}
                 onToggleGps={() => setGpsEnabled((v) => !v)}
                 onTogglePro={() => setProLayer((p) => !p)}
@@ -3060,7 +3091,7 @@ export default function App() {
             setReturnToPreflight(false);
             setShowHangar(true);
           }}
-                onOpenPreflight={() => setShowPreflight(true)}
+                onOpenPreflight={handleOpenPreflight}
                 onOpenGuide={() => setShowGuide(true)}
                 onEndTrip={handleEndTrip}
                 onToggleSimulate={handleToggleSimulate}

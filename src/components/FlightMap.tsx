@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, memo, useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import {
   AlertTriangle,
@@ -45,6 +45,7 @@ import {
   type GeocodedPlaceResult,
 } from '../lib/liveFeeds';
 import { getAircraftSvg } from '../utils/aircraftIcons';
+import { CockpitSearchIcon, RunwaySurfaceIcon } from './AviationIcons';
 import { escapeHtml } from '../utils/sanitize';
 import type { FlightMode } from './DashCluster';
 
@@ -281,7 +282,7 @@ function createDestPinContainer(): {
   return { root, badgeEl, circleEl };
 }
 
-export function FlightMap({
+export const FlightMap = memo(function FlightMap({
   theme,
   nightHighContrast,
   satelliteMap,
@@ -366,7 +367,14 @@ export function FlightMap({
   } | null>(null);
   const lastDestLabelRef = useRef<string>('');
 
-  // Cache last fuel-range geometry parameters so we don't rebuild 40-pt polygons needlessly every tick
+  // Cache last glide-ring & fuel-range parameters to avoid redundant WebGL setData() calls when stationary
+  const lastGlideRingRef = useRef<{
+    lat: number;
+    lon: number;
+    r: number;
+    show: boolean;
+    styleVer: number;
+  } | null>(null);
   const lastFuelRingRef = useRef<{ lat: number; lon: number; r: number; styleVer: number } | null>(
     null
   );
@@ -661,6 +669,7 @@ export function FlightMap({
         applyNightBasemapBoost(map);
       }
       styleReadyRef.current = true;
+      lastGlideRingRef.current = null;
       lastFuelRingRef.current = null;
       setStyleVersion((v) => v + 1);
     });
@@ -1305,49 +1314,68 @@ export function FlightMap({
     }
 
     if (styleReadyRef.current) {
-      // Engine-Out Safe Glide Ring — lockstep with aircraft icon every tick (32 pts = super fast)
-      const glideGeoJson: GeoJSON.FeatureCollection = {
-        type: 'FeatureCollection',
-        features: showGlideRing
-          ? [
-              {
-                type: 'Feature',
-                properties: {},
-                geometry: {
-                  type: 'Polygon',
-                  coordinates: [makeCirclePolygon(position[0], position[1], glideRadiusMiles, 32)],
+      // Engine-Out Safe Glide Ring — 0-lag lockstep when moving; skips redundant GPU uploads when stationary
+      const prevGlide = lastGlideRingRef.current;
+      const shouldUpdateGlide =
+        !prevGlide ||
+        prevGlide.styleVer !== styleVersion ||
+        !map.getSource('glide-ring') ||
+        prevGlide.show !== showGlideRing ||
+        prevGlide.lat !== position[0] ||
+        prevGlide.lon !== position[1] ||
+        Math.abs(prevGlide.r - glideRadiusMiles) >= 0.02;
+
+      if (shouldUpdateGlide) {
+        lastGlideRingRef.current = {
+          lat: position[0],
+          lon: position[1],
+          r: glideRadiusMiles,
+          show: showGlideRing,
+          styleVer: styleVersion,
+        };
+        const glideGeoJson: GeoJSON.FeatureCollection = {
+          type: 'FeatureCollection',
+          features: showGlideRing
+            ? [
+                {
+                  type: 'Feature',
+                  properties: {},
+                  geometry: {
+                    type: 'Polygon',
+                    coordinates: [makeCirclePolygon(position[0], position[1], glideRadiusMiles, 32)],
+                  },
                 },
-              },
-            ]
-          : [],
-      };
+              ]
+            : [],
+        };
 
-      const glideFill = isNightHc ? '#34d399' : '#22c55e';
-      const glideLine = isNightHc ? '#4ade80' : '#16a34a';
+        const glideFill = isNightHc ? '#34d399' : '#22c55e';
+        const glideLine = isNightHc ? '#4ade80' : '#16a34a';
 
-      if (map.getSource('glide-ring')) {
-        (map.getSource('glide-ring') as maplibregl.GeoJSONSource).setData(glideGeoJson);
-      } else {
-        map.addSource('glide-ring', { type: 'geojson', data: glideGeoJson });
-        map.addLayer({
-          id: 'glide-ring-fill',
-          type: 'fill',
-          source: 'glide-ring',
-          paint: {
-            'fill-color': glideFill,
-            'fill-opacity': isNightHc ? 0.16 : 0.11,
-          },
-        });
-        map.addLayer({
-          id: 'glide-ring-line',
-          type: 'line',
-          source: 'glide-ring',
-          paint: {
-            'line-color': glideLine,
-            'line-width': isNightHc ? 2.8 : 2.3,
-            'line-dasharray': [2, 2],
-          },
-        });
+        if (map.getSource('glide-ring')) {
+          (map.getSource('glide-ring') as maplibregl.GeoJSONSource).setData(glideGeoJson);
+        } else {
+          map.addSource('glide-ring', { type: 'geojson', data: glideGeoJson });
+          map.addLayer({
+            id: 'glide-ring-fill',
+            type: 'fill',
+            source: 'glide-ring',
+            paint: {
+              'fill-color': glideFill,
+              'fill-opacity': isNightHc ? 0.16 : 0.11,
+            },
+          });
+          map.addLayer({
+            id: 'glide-ring-line',
+            type: 'line',
+            source: 'glide-ring',
+            paint: {
+              'line-color': glideLine,
+              'line-width': isNightHc ? 2.8 : 2.3,
+              'line-dasharray': [2, 2],
+            },
+          });
+        }
       }
 
       // Safe Fuel Range Circle — smart-cached (rebuilds only on >= 0.08 mi move or >= 0.25 mi radius change)
@@ -1853,9 +1881,7 @@ export function FlightMap({
                         ? `${searchedTarget.offsetMiles} mi from search`
                         : searchedTarget.snappedStop.name
                     })`
-                  : autoSnapLanding
-                  ? 'Search address, city, ICAO, or GPS → nearest LZ'
-                  : 'Search destination (snaps nearest LZ) or tap map'}
+                  : 'Search city, ICAO, or GPS · snaps to LZ'}
               </span>
             </button>
           )}
@@ -1863,12 +1889,12 @@ export function FlightMap({
           {/* Sim & Offline Watermark Badges */}
           {isSimulating && (
             <div className="px-2.5 py-0.5 rounded-full bg-[#0b1220]/88 text-[var(--runway-yellow)] border border-[var(--runway-yellow)]/70 text-[9px] sm:text-[10px] font-mono font-bold shadow max-w-full truncate">
-              TEST FLIGHT SIM — NO SIGNALS TRANSMITTED
+              SIM MODE · NO TX
             </div>
           )}
           {offlineCacheLabel && !isSimulating && (
             <div className="px-2 py-0.5 rounded-full bg-[#0b1220]/85 text-[#4ade80] border border-[#4ade80]/60 text-[9px] font-mono font-bold shadow">
-              OFFLINE SAVED ({offlineCacheLabel})
+              CACHE · {offlineCacheLabel}
             </div>
           )}
         </div>
@@ -1888,10 +1914,10 @@ export function FlightMap({
           className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
             searchSheetOpen
               ? 'bg-[var(--runway-yellow)] text-[#111317]'
-              : 'bg-[var(--tower-teal)] text-white hover:brightness-110'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)] hover:bg-[var(--runway-yellow)] hover:text-[#111317]'
           }`}
         >
-          <Search className="w-3.5 h-3.5" />
+          <CockpitSearchIcon className="w-3.5 h-3.5" />
           <span>SEARCH</span>
         </button>
 
@@ -1979,10 +2005,8 @@ export function FlightMap({
                 </button>
               </form>
 
-              <div className="px-2 py-1.5 rounded-lg bg-[var(--tower-teal)]/12 border border-[var(--tower-teal)]/40 text-[10px] font-mono leading-snug">
-                <strong>AUTO-LANDING GUARD:</strong> Any address, landmark, or GPS pin you search
-                automatically snaps to the nearest compatible airport or landing spot for{' '}
-                <strong>{aircraft.name.split('(')[0].trim()}</strong>.
+              <div className="px-2 py-1 rounded-lg bg-[var(--bg-chassis)] border border-[var(--border-bezel)]/40 text-[10px] font-mono opacity-85">
+                Snaps any address or GPS query to nearest compatible LZ ({aircraft.name.split('(')[0].trim()}).
               </div>
 
               {searchedTarget && (
@@ -2096,8 +2120,9 @@ export function FlightMap({
                             <div className="font-bold text-xs truncate">
                               {stop.code} — {stop.name}
                             </div>
-                            <div className="text-[10px] font-mono opacity-75 truncate">
-                              {stop.surface} ({stop.runwayLengthFt} ft) · CTAF {stop.ctafFreq}
+                            <div className="text-[10px] font-mono opacity-80 truncate flex items-center gap-1">
+                              <RunwaySurfaceIcon surface={stop.surface} className="w-3 h-3 text-[var(--tower-teal)] shrink-0" />
+                              <span className="truncate">{stop.surface} ({stop.runwayLengthFt} ft) · CTAF {stop.ctafFreq}</span>
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -2170,8 +2195,7 @@ export function FlightMap({
               )}
 
               <div className="pt-1 border-t border-[var(--border-bezel)]/30 text-[9px] font-mono opacity-60 text-center">
-                Place search &copy; OpenStreetMap contributors (Photon / Nominatim) &middot; FAA
-                Public-Use Airports
+                OSM Geocoder &middot; FAA Public-Use Airports
               </div>
             </div>
           </div>
@@ -2320,7 +2344,7 @@ export function FlightMap({
                   IN-FLIGHT PITSTOPS (BY RANGE)
                 </div>
                 <div className="text-[10px] font-mono opacity-75">
-                  Non-emergency stop — no signal sent
+                  Planned stop · no alert sent
                 </div>
               </div>
               <button
@@ -2657,4 +2681,4 @@ export function FlightMap({
       </div>
     </div>
   );
-}
+});
