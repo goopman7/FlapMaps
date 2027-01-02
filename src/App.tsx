@@ -117,6 +117,8 @@ import {
   fetchFaaAirportsInBounds,
   fetchLiveAirspaceAndTfrs,
   fetchLiveWeatherAndTerrain,
+  fetchNearestLiveMetar,
+  type LiveMetarStation,
   fetchNearbyAirportsNationwide,
   geocodePlaceDestination,
   parseDestinationCoordinates,
@@ -321,6 +323,8 @@ export default function App() {
 
   const [liveAirspace, setLiveAirspace] = useState<GeoJSON.FeatureCollection | null>(null);
   const [liveTfrs, setLiveTfrs] = useState<GeoJSON.FeatureCollection | null>(null);
+  const [nearestMetar, setNearestMetar] = useState<LiveMetarStation | null>(null);
+  const [gpsAccuracyFt, setGpsAccuracyFt] = useState<number | null>(null);
   const [discoveredAirports, setDiscoveredAirports] = useState<PitStop[]>([]);
   const [remoteSearchAirports, setRemoteSearchAirports] = useState<PitStop[]>([]);
   const [feedStatus, setFeedStatus] = useState<FeedVerificationStatus>('UNVERIFIED_OFFLINE');
@@ -586,6 +590,9 @@ export default function App() {
         }
         prevGpsPosRef.current = next;
         setPosition(next);
+        if (typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)) {
+          setGpsAccuracyFt(Math.round(pos.coords.accuracy * 3.28084));
+        }
         if (typeof pos.coords.speed === 'number' && pos.coords.speed > 1.5) {
           setLiveGpsSpeedMph(Math.round(pos.coords.speed * 2.23694));
         }
@@ -619,63 +626,116 @@ export default function App() {
   // Live Weather, Terrain Elevation under aircraft, Airspace/TFR verification, & Nationwide Airfield discovery
   const lastFeedFetchPosRef = useRef<[number, number] | null>(null);
   const lastFeedFetchMsRef = useRef<number>(0);
+  const feedReqIdRef = useRef<number>(0);
+  const feedVerifiedRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const lastViewportAirspacePosRef = useRef<[number, number] | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const runLiveFeedsFetch = useCallback(
+    (lat: number, lon: number, force = false) => {
+      if (isOffline) return;
+      const nowMs = Date.now();
+      const movedMi = lastFeedFetchPosRef.current
+        ? haversineMiles(lastFeedFetchPosRef.current[0], lastFeedFetchPosRef.current[1], lat, lon)
+        : Infinity;
+      const minRetryMs = feedVerifiedRef.current ? 180000 : 20000;
+
+      if (!force && movedMi < 15 && nowMs - lastFeedFetchMsRef.current < minRetryMs) {
+        return;
+      }
+
+      lastFeedFetchPosRef.current = [lat, lon];
+      lastFeedFetchMsRef.current = nowMs;
+      const reqId = ++feedReqIdRef.current;
+
+      fetchLiveWeatherAndTerrain(lat, lon).then((res) => {
+        if (!isMountedRef.current || reqId !== feedReqIdRef.current || !res) return;
+        setWeather(res.weather);
+        setWeatherSourceLabel(
+          `Live (${new Date(res.fetchedAtIso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
+        );
+        setLiveAltMslFt(res.terrainElevationFt + liveAltAglFt);
+      });
+
+      fetchNearestLiveMetar(lat, lon).then((metar) => {
+        if (!isMountedRef.current || reqId !== feedReqIdRef.current || !metar) return;
+        setNearestMetar(metar);
+      });
+
+      fetchLiveAirspaceAndTfrs(lat, lon).then((res) => {
+        if (!isMountedRef.current || reqId !== feedReqIdRef.current) return;
+        if (res.airspace) setLiveAirspace(res.airspace);
+        if (res.tfrs) setLiveTfrs(res.tfrs);
+        feedVerifiedRef.current = res.status === 'VERIFIED_LIVE';
+        setFeedStatus(res.status);
+        setFeedStatusNote(res.statusNote);
+        setDataFreshness(res.status === 'VERIFIED_LIVE' ? 'FRESH' : 'AGING');
+      });
+
+      fetchFaaAirportsInBounds(lat - 1.1, lon - 1.4, lat + 1.1, lon + 1.4).then((found) => {
+        if (!isMountedRef.current || found.length === 0) return;
+        setDiscoveredAirports((prev) => {
+          const byCode = new Map<string, PitStop>();
+          for (const s of [...prev, ...found]) {
+            byCode.set(s.code, s);
+          }
+          return Array.from(byCode.values()).slice(-650);
+        });
+      });
+    },
+    [isOffline, liveAltAglFt]
+  );
 
   useEffect(() => {
     if (isOffline) return;
-    const [lat, lon] = position;
-    const nowMs = Date.now();
-    const movedMi = lastFeedFetchPosRef.current
-      ? haversineMiles(lastFeedFetchPosRef.current[0], lastFeedFetchPosRef.current[1], lat, lon)
-      : Infinity;
+    runLiveFeedsFetch(position[0], position[1], false);
+  }, [position, isOffline, runLiveFeedsFetch]);
 
-    // Fetch immediately on startup, then only when moving >= 15 mi or every 3 minutes
-    if (movedMi < 15 && nowMs - lastFeedFetchMsRef.current < 180000) {
-      return;
-    }
+  // If startup airspace/TFR check failed or timed out, retry once automatically after 22s
+  useEffect(() => {
+    if (isOffline || feedStatus === 'VERIFIED_LIVE') return;
+    const retryTimer = window.setTimeout(() => {
+      runLiveFeedsFetch(position[0], position[1], true);
+    }, 22000);
+    return () => window.clearTimeout(retryTimer);
+  }, [isOffline, feedStatus, position, runLiveFeedsFetch]);
 
-    lastFeedFetchPosRef.current = [lat, lon];
-    lastFeedFetchMsRef.current = nowMs;
+  const handleRetryLiveFeeds = useCallback(() => {
+    setFeedStatusNote('Re-checking live FAA airspace & TFR feeds...');
+    runLiveFeedsFetch(position[0], position[1], true);
+  }, [position, runLiveFeedsFetch]);
 
-    let cancelled = false;
-
-    fetchLiveWeatherAndTerrain(lat, lon).then((res) => {
-      if (cancelled || !res) return;
-      setWeather(res.weather);
-      setWeatherSourceLabel(
-        `Live (${new Date(res.fetchedAtIso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
-      );
-      setLiveAltMslFt(res.terrainElevationFt + liveAltAglFt);
-    });
-
-    fetchLiveAirspaceAndTfrs(lat, lon).then((res) => {
-      if (cancelled) return;
-      if (res.airspace) setLiveAirspace(res.airspace);
-      if (res.tfrs) setLiveTfrs(res.tfrs);
-      setFeedStatus(res.status);
-      setFeedStatusNote(res.statusNote);
-      setDataFreshness(res.status === 'VERIFIED_LIVE' ? 'FRESH' : 'AGING');
-    });
-
-    fetchFaaAirportsInBounds(lat - 1.1, lon - 1.4, lat + 1.1, lon + 1.4).then((found) => {
-      if (cancelled || found.length === 0) return;
-      setDiscoveredAirports((prev) => {
-        const byCode = new Map<string, PitStop>();
-        for (const s of [...prev, ...found]) {
-          byCode.set(s.code, s);
-        }
-        return Array.from(byCode.values()).slice(-650);
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [position, isOffline]);
-
-  // Stream official FAA public-use US airports whenever the pilot pans/zooms anywhere in the US
+  // Stream official FAA public-use US airports + airspace whenever the pilot pans/zooms anywhere in the US
   const handleViewportBoundsChange = useCallback(
     (minLat: number, minLon: number, maxLat: number, maxLon: number, zoom: number) => {
       if (isOffline || zoom < 6.4) return;
+      const centerLat = (minLat + maxLat) / 2;
+      const centerLon = (minLon + maxLon) / 2;
+      const prevAirPos = lastViewportAirspacePosRef.current ?? lastFeedFetchPosRef.current;
+      const panDistMi = prevAirPos
+        ? haversineMiles(prevAirPos[0], prevAirPos[1], centerLat, centerLon)
+        : Infinity;
+      if (panDistMi >= 45) {
+        lastViewportAirspacePosRef.current = [centerLat, centerLon];
+        fetchLiveAirspaceAndTfrs(centerLat, centerLon).then((res) => {
+          if (!isMountedRef.current) return;
+          if (res.airspace) setLiveAirspace(res.airspace);
+          if (res.tfrs) setLiveTfrs(res.tfrs);
+          if (res.status === 'VERIFIED_LIVE') {
+            feedVerifiedRef.current = true;
+            setFeedStatus(res.status);
+            setFeedStatusNote(res.statusNote);
+            setDataFreshness('FRESH');
+          }
+        });
+      }
       fetchFaaAirportsInBounds(minLat, minLon, maxLat, maxLon).then((found) => {
         if (found.length === 0) return;
         setDiscoveredAirports((prev) => {
@@ -2890,6 +2950,8 @@ export default function App() {
           pitStopCount={plannedRoute.selectedPitStops.length}
           feedStatus={feedStatus}
           weatherSourceLabel={weatherSourceLabel}
+          nearestMetar={nearestMetar}
+          gpsAccuracyFt={gpsAccuracyFt}
           activeTfrHits={activeTfrHits}
           isHeadwindExcessive={windTriangle.isHeadwindExcessive}
           windCorrectedGsMph={windCorrectedGsMph}
@@ -3088,6 +3150,7 @@ export default function App() {
             isOffline={isOffline}
             feedStatus={feedStatus}
             feedStatusNote={feedStatusNote}
+            onRetryLiveFeeds={handleRetryLiveFeeds}
             personalLzCount={personalLzs.length}
             boardCollapsed={boardCollapsed}
             plannedMiles={plannedRoute.totalMiles}

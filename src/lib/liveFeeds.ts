@@ -18,6 +18,23 @@ export interface LiveAirspaceTfrResult {
   fetchedAtIso: string;
 }
 
+export interface LiveMetarStation {
+  icaoId: string;
+  stationName: string;
+  rawOb: string;
+  flightCategory: 'VFR' | 'MVFR' | 'IFR' | 'LIFR' | 'UNKNOWN';
+  tempC: number | null;
+  dewpointC: number | null;
+  windDirDeg: number | null;
+  windSpeedKts: number | null;
+  windGustKts: number | null;
+  visibilitySm: number | null;
+  altimeterInHg: number | null;
+  ceilingFtAgl: number | null;
+  reportTimeIso: string;
+  distanceMi: number;
+}
+
 /**
  * Round GeoJSON coordinates to 5 decimal places (~1.1m accuracy) and drop bulky unused properties
  * to improve MapLibre WebGL upload speed and shrink offline cache footprint.
@@ -49,6 +66,12 @@ export function optimizeGeoJsonCollection(
           'name',
           'CLASS',
           'class',
+          'TYPE_CODE',
+          'SOURCE_LAYER',
+          'LOWER_CODE',
+          'UPPER_CODE',
+          'LOWER_UOM',
+          'UPPER_UOM',
           'NOTAM',
           'notam_id',
           'TYPE',
@@ -233,16 +256,56 @@ export async function fetchLiveAirspaceAndTfrs(
   let airspaceOk = false;
   let tfrOk = false;
 
+  const filterVfrAirspace = (
+    fc: GeoJSON.FeatureCollection | null
+  ): GeoJSON.FeatureCollection | null => {
+    if (!fc || !Array.isArray(fc.features)) return null;
+    return {
+      type: 'FeatureCollection',
+      features: fc.features.filter((f) => {
+        const cls = String((f.properties as Record<string, unknown> | null)?.CLASS ?? '').toUpperCase();
+        // Exclude Class A (18,000 ft+ MSL) which covers the entire US and obscures VFR airspace
+        return cls !== 'A';
+      }),
+    };
+  };
+
   const [airRes, tfrRes] = await Promise.allSettled([
-    fetchJsonWithTimeout(`/api/flight-data?type=airspace&${bbox}`, 5500),
-    fetchJsonWithTimeout(`/api/flight-data?type=tfr&${bbox}`, 5500),
+    fetchJsonWithTimeout(`/api/flight-data?type=airspace&${bbox}`, 12000),
+    fetchJsonWithTimeout(`/api/flight-data?type=tfr&${bbox}`, 12000),
   ]);
 
   if (airRes.status === 'fulfilled') {
     const payload = airRes.value as { data?: GeoJSON.FeatureCollection };
     if (payload?.data && Array.isArray(payload.data.features)) {
-      airspace = optimizeGeoJsonCollection(payload.data);
-      airspaceOk = (airspace?.features.length ?? 0) > 0;
+      airspace = filterVfrAirspace(optimizeGeoJsonCollection(payload.data));
+      airspaceOk = true;
+    }
+  }
+
+  // Direct CORS fallback to FAA Public Domain Class Airspace ArcGIS FeatureServer if proxy hiccups
+  if (!airspaceOk) {
+    try {
+      const params = new URLSearchParams({
+        where: '1=1',
+        geometry: `${(lon - 1.5).toFixed(3)},${(lat - 1.5).toFixed(3)},${(lon + 1.5).toFixed(3)},${(lat + 1.5).toFixed(3)}`,
+        geometryType: 'esriGeometryEnvelope',
+        inSR: '4326',
+        spatialRel: 'esriSpatialRelIntersects',
+        outFields: 'IDENT,NAME,CLASS,LOWER_VAL,LOWER_UOM,LOWER_CODE,UPPER_VAL,UPPER_UOM,UPPER_CODE',
+        outSR: '4326',
+        f: 'geojson',
+      });
+      const directAir = (await fetchJsonWithTimeout(
+        `https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/Class_Airspace/FeatureServer/0/query?${params.toString()}`,
+        10000
+      )) as GeoJSON.FeatureCollection;
+      if (directAir && Array.isArray(directAir.features)) {
+        airspace = filterVfrAirspace(optimizeGeoJsonCollection(directAir));
+        airspaceOk = true;
+      }
+    } catch {
+      // keep airspaceOk = false
     }
   }
 
@@ -270,10 +333,122 @@ export async function fetchLiveAirspaceAndTfrs(
     status: 'UNVERIFIED_OFFLINE',
     statusNote: airspaceOk
       ? 'Airspace loaded, but live FAA TFR feed unverified — check 1800wxbrief.com / tfr.faa.gov before flight.'
-      : 'Live FAA airspace & TFR feeds unverified/unavailable — do NOT treat map as all clear.',
+      : tfrOk
+        ? 'TFR feed connected, but live FAA airspace feed unverified — check official FAA sectional charts.'
+        : 'Live FAA airspace & TFR feeds unverified/unavailable — do NOT treat map as all clear.',
     fetchedAtIso: nowIso,
   };
 }
+
+/**
+ * Fetch official nearest NOAA AviationWeather.gov METAR observation via our cached Vercel proxy.
+ * Uses AviationWeather.gov bbox ordering: minLat,minLon,maxLat,maxLon.
+ */
+export async function fetchNearestLiveMetar(
+  lat: number,
+  lon: number
+): Promise<LiveMetarStation | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  try {
+    const minLat = (lat - 0.85).toFixed(3);
+    const minLon = (lon - 0.95).toFixed(3);
+    const maxLat = (lat + 0.85).toFixed(3);
+    const maxLon = (lon + 0.95).toFixed(3);
+    const bbox = `${minLat},${minLon},${maxLat},${maxLon}`;
+
+    const payload = (await fetchJsonWithTimeout(
+      `/api/flight-data?type=metar&bbox=${encodeURIComponent(bbox)}`,
+      8500
+    )) as { data?: Array<Record<string, unknown>> };
+
+    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    if (rows.length === 0) return null;
+
+    const distMi = (aLat: number, aLon: number, bLat: number, bLon: number): number => {
+      const toRad = (d: number) => (d * Math.PI) / 180;
+      const dLat = toRad(bLat - aLat);
+      const dLon = toRad(bLon - aLon);
+      const h =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(dLon / 2) ** 2;
+      return 2 * 3958.8 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+    };
+
+    let best: LiveMetarStation | null = null;
+
+    for (const row of rows) {
+      const rLat = Number(row.lat);
+      const rLon = Number(row.lon);
+      if (!Number.isFinite(rLat) || !Number.isFinite(rLon)) continue;
+      const d = distMi(lat, lon, rLat, rLon);
+      if (best && d >= best.distanceMi) continue;
+
+      const rawOb = String(row.rawOb ?? '').trim();
+      const icaoId = String(row.icaoId ?? '').trim().toUpperCase();
+      if (!icaoId || !rawOb) continue;
+
+      const rawCat = String(row.fltCat ?? '').toUpperCase();
+      const flightCategory: LiveMetarStation['flightCategory'] =
+        rawCat === 'VFR' || rawCat === 'MVFR' || rawCat === 'IFR' || rawCat === 'LIFR'
+          ? rawCat
+          : 'UNKNOWN';
+
+      // Parse lowest BKN/OVC/VV cloud layer as official ceiling (feet AGL)
+      let ceilingFtAgl: number | null = null;
+      if (Array.isArray(row.clouds)) {
+        for (const c of row.clouds as Array<{ cover?: string; base?: number }>) {
+          const cov = String(c?.cover ?? '').toUpperCase();
+          if ((cov === 'BKN' || cov === 'OVC' || cov === 'VV') && typeof c?.base === 'number') {
+            if (ceilingFtAgl === null || c.base < ceilingFtAgl) ceilingFtAgl = c.base;
+          }
+        }
+      }
+
+      // AviationWeather.gov altim is reported in hPa (millibars); convert to inHg
+      const rawAltim = Number(row.altim);
+      const altimeterInHg =
+        Number.isFinite(rawAltim) && rawAltim > 800
+          ? Math.round(rawAltim * 0.02952998 * 100) / 100
+          : Number.isFinite(rawAltim) && rawAltim > 25 && rawAltim < 33
+            ? Math.round(rawAltim * 100) / 100
+            : null;
+
+      // Visibility can be number or string like "10+"
+      const rawVis = String(row.visib ?? '').replace('+', '');
+      const visNum = Number(rawVis);
+      const visibilitySm = Number.isFinite(visNum) && visNum > 0 ? Math.round(visNum * 10) / 10 : null;
+
+      const wdirNum = Number(row.wdir);
+      const wspdNum = Number(row.wspd);
+      const wgstNum = Number(row.wgst);
+      const tempNum = Number(row.temp);
+      const dewpNum = Number(row.dewp);
+
+      best = {
+        icaoId,
+        stationName: String(row.name ?? icaoId).trim(),
+        rawOb,
+        flightCategory,
+        tempC: Number.isFinite(tempNum) ? Math.round(tempNum) : null,
+        dewpointC: Number.isFinite(dewpNum) ? Math.round(dewpNum) : null,
+        windDirDeg: Number.isFinite(wdirNum) ? Math.round(((wdirNum % 360) + 360) % 360) : null,
+        windSpeedKts: Number.isFinite(wspdNum) ? Math.max(0, Math.round(wspdNum)) : null,
+        windGustKts: Number.isFinite(wgstNum) ? Math.max(0, Math.round(wgstNum)) : null,
+        visibilitySm,
+        altimeterInHg,
+        ceilingFtAgl,
+        reportTimeIso: String(row.reportTime ?? new Date().toISOString()),
+        distanceMi: Math.round(d * 10) / 10,
+      };
+    }
+
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 
 /**
  * Nationwide airfield discovery via OpenStreetMap Overpass.

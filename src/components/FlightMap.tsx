@@ -126,6 +126,7 @@ interface FlightMapProps {
   isOffline: boolean;
   feedStatus: FeedVerificationStatus;
   feedStatusNote: string;
+  onRetryLiveFeeds?: () => void;
   personalLzCount: number;
   boardCollapsed: boolean;
   plannedMiles: number;
@@ -316,6 +317,7 @@ export const FlightMap = memo(function FlightMap({
   isOffline,
   feedStatus,
   feedStatusNote,
+  onRetryLiveFeeds,
   personalLzCount,
   boardCollapsed,
   plannedMiles,
@@ -401,6 +403,7 @@ export const FlightMap = memo(function FlightMap({
 
   const [isFollowing, setIsFollowing] = useState(true);
   const [trackUp, setTrackUp] = useState(false);
+  const [sectionalMap, setSectionalMap] = useState(false);
   const [pitstopFilter, setPitstopFilter] = useState<'all' | 'fuel' | 'craft'>('all');
   const [feedBannerExpanded, setFeedBannerExpanded] = useState(false);
   const [styleVersion, setStyleVersion] = useState(0);
@@ -661,6 +664,72 @@ export const FlightMap = memo(function FlightMap({
         }
       }
 
+      // 3. Check live FAA Class Airspace & Special Use Airspace (SUA) polygon clicks
+      const liveAirHits = map.getLayer('live-airspace-fill')
+        ? map.queryRenderedFeatures(e.point, { layers: ['live-airspace-fill'] })
+        : [];
+      if (liveAirHits.length > 0) {
+        const props = (liveAirHits[0].properties ?? {}) as Record<string, unknown>;
+        const isSua = String(props.SOURCE_LAYER || '').toUpperCase() === 'SUA' || Boolean(props.TYPE_CODE);
+        const typeCode = String(props.TYPE_CODE || '').toUpperCase();
+        const airClass = String(props.CLASS || '').toUpperCase();
+        const airName = escapeHtml(String(props.NAME || 'FAA Airspace'));
+        const lowerVal = String(props.LOWER_VAL ?? 'SFC');
+        const lowerCode = String(props.LOWER_CODE || props.LOWER_UOM || '');
+        const upperVal = String(props.UPPER_VAL ?? 'VERIFY');
+        const upperCode = String(props.UPPER_CODE || props.UPPER_UOM || '');
+        const floorTxt = escapeHtml(lowerVal === '0' || lowerCode === 'SFC' ? 'Surface (SFC)' : `${lowerVal} ${lowerCode}`.trim());
+        const ceilTxt = escapeHtml(`${upperVal} ${upperCode}`.trim());
+
+        let badgeBg = '#1d4ed8';
+        let badgeTxt = `CLASS ${airClass || 'AIRSPACE'}`;
+        let part103Note = 'Verify exact airspace shelf & ATC authorization before entering (14 CFR § 103.17).';
+
+        if (isSua) {
+          if (typeCode === 'P') {
+            badgeBg = '#b91c1c';
+            badgeTxt = 'PROHIBITED AREA (§ 103.19)';
+            part103Note = 'Flight strictly prohibited at all times — never enter.';
+          } else if (typeCode === 'R') {
+            badgeBg = '#dc2626';
+            badgeTxt = 'RESTRICTED AREA (§ 103.19)';
+            part103Note = 'Do NOT enter when active without controlling agency permission. Verify status via NOTAMs/FSS.';
+          } else if (typeCode === 'MOA') {
+            badgeBg = '#d97706';
+            badgeTxt = 'MILITARY OPERATIONS AREA (MOA)';
+            part103Note = 'High-speed military jet activity possible — exercise extreme vigilance & check active hours.';
+          } else {
+            badgeBg = '#ea580c';
+            badgeTxt = `SPECIAL USE AIRSPACE (${escapeHtml(typeCode || 'SUA')})`;
+            part103Note = 'Special Use Airspace — verify active times and hazards via official FAA NOTAMs.';
+          }
+        } else if (airClass === 'B' || airClass === 'C' || airClass === 'D') {
+          badgeBg = airClass === 'B' ? '#1d4ed8' : airClass === 'C' ? '#a21caf' : '#0369a1';
+          badgeTxt = `CLASS ${airClass} AIRSPACE (§ 103.17)`;
+          part103Note = 'Part 103 ultralights require prior ATC authorization to operate inside Class B, C, or D airspace.';
+        } else if (airClass === 'E') {
+          badgeBg = '#7e22ce';
+          badgeTxt = 'CLASS E AIRSPACE';
+          part103Note = 'Surface Class E designated for an airport requires prior ATC authorization for Part 103 (§ 103.17).';
+        }
+
+        new maplibregl.Popup({ closeButton: true, maxWidth: '285px' })
+          .setLngLat(e.lngLat)
+          .setHTML(`
+            <div style="font-family:monospace; font-size:12px;">
+              <div style="display:inline-block; background:${badgeBg}; color:#fff; padding:2px 6px; border-radius:4px; font-weight:700; font-size:10px; margin-bottom:4px;">
+                ${badgeTxt}
+              </div>
+              <div style="font-weight:700;">${airName}</div>
+              <div style="font-size:11px; opacity:0.88;">Floor: ${floorTxt} · Ceiling: ${ceilTxt}</div>
+              <div style="margin-top:4px; font-size:11px;">${part103Note}</div>
+              <div style="margin-top:4px; font-size:10px; opacity:0.75;">Source: FAA AIS Public Domain</div>
+            </div>
+          `)
+          .addTo(map);
+        return;
+      }
+
       onDestClickRef.current(e.lngLat.lat, e.lngLat.lng);
     });
 
@@ -745,6 +814,50 @@ export const FlightMap = memo(function FlightMap({
       map.setLayoutProperty('satellite-layer', 'visibility', satelliteMap ? 'visible' : 'none');
     }
   }, [styleVersion, satelliteMap]);
+
+  useEffect(() => {
+    if (satelliteMap) setSectionalMap(false);
+  }, [satelliteMap]);
+
+  // PERF EFFECT 0B: Official FAA AIS VFR Sectional Chart Raster Overlay (minzoom 8, maxzoom 12 with crisp over-zoom)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+
+    if (!map.getSource('faa-vfr-sectional')) {
+      map.addSource('faa-vfr-sectional', {
+        type: 'raster',
+        tiles: [
+          'https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/arcgis/rest/services/VFR_Sectional/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        minzoom: 8,
+        maxzoom: 12,
+        attribution: 'Official VFR Sectional Chart — FAA Aeronautical Information Services (Public Domain)',
+      });
+    }
+
+    if (!map.getLayer('faa-sectional-layer')) {
+      const beforeLayerId = map.getLayer('hazard-fill') ? 'hazard-fill' : undefined;
+      map.addLayer(
+        {
+          id: 'faa-sectional-layer',
+          type: 'raster',
+          source: 'faa-vfr-sectional',
+          layout: {
+            visibility: sectionalMap ? 'visible' : 'none',
+          },
+          paint: {
+            'raster-opacity': isNightHc ? 0.82 : 0.94,
+          },
+        },
+        beforeLayerId
+      );
+    } else {
+      map.setLayoutProperty('faa-sectional-layer', 'visibility', sectionalMap ? 'visible' : 'none');
+      map.setPaintProperty('faa-sectional-layer', 'raster-opacity', isNightHc ? 0.82 : 0.94);
+    }
+  }, [styleVersion, sectionalMap, isNightHc]);
 
   // PERF EFFECT 1: Static Hazard Zones — built ONCE per style/theme, NEVER rebuilt on aircraft movement!
   useEffect(() => {
@@ -858,23 +971,70 @@ export const FlightMap = memo(function FlightMap({
         ? liveAirspaceGeoJson
         : { type: 'FeatureCollection', features: [] };
 
-    const airColor = isNightHc ? '#38bdf8' : '#1d4ed8';
-    const airWidth = proLayer ? (isNightHc ? 2.6 : 2.0) : isNightHc ? 1.8 : 1.2;
-    const airOpacity = proLayer ? (isNightHc ? 0.95 : 0.85) : isNightHc ? 0.72 : 0.45;
+    const airLineColor = isNightHc
+      ? ([
+          'case',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'P'], '#ff3b30',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'R'], '#f97316',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'MOA'], '#facc15',
+          ['==', ['upcase', ['coalesce', ['get', 'SOURCE_LAYER'], '']], 'SUA'], '#fb923c',
+          [
+            'match',
+            ['upcase', ['coalesce', ['get', 'CLASS'], '']],
+            'B', '#38bdf8',
+            'C', '#e879f9',
+            'D', '#22d3ee',
+            'E', '#c084fc',
+            '#60a5fa',
+          ],
+        ] as maplibregl.ExpressionSpecification)
+      : ([
+          'case',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'P'], '#b91c1c',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'R'], '#dc2626',
+          ['==', ['upcase', ['coalesce', ['get', 'TYPE_CODE'], '']], 'MOA'], '#d97706',
+          ['==', ['upcase', ['coalesce', ['get', 'SOURCE_LAYER'], '']], 'SUA'], '#ea580c',
+          [
+            'match',
+            ['upcase', ['coalesce', ['get', 'CLASS'], '']],
+            'B', '#1d4ed8',
+            'C', '#a21caf',
+            'D', '#0369a1',
+            'E', '#7e22ce',
+            '#2563eb',
+          ],
+        ] as maplibregl.ExpressionSpecification);
+
+    const airFillOpacity = proLayer ? (isNightHc ? 0.14 : 0.1) : isNightHc ? 0.09 : 0.06;
+    const airWidth = proLayer ? (isNightHc ? 2.6 : 2.1) : isNightHc ? 1.9 : 1.4;
+    const airOpacity = proLayer ? (isNightHc ? 0.95 : 0.88) : isNightHc ? 0.78 : 0.58;
 
     if (map.getSource('live-airspace')) {
       (map.getSource('live-airspace') as maplibregl.GeoJSONSource).setData(airData);
-      map.setPaintProperty('live-airspace-line', 'line-color', airColor);
+      if (map.getLayer('live-airspace-fill')) {
+        map.setPaintProperty('live-airspace-fill', 'fill-color', airLineColor);
+        map.setPaintProperty('live-airspace-fill', 'fill-opacity', airFillOpacity);
+      }
+      map.setPaintProperty('live-airspace-line', 'line-color', airLineColor);
       map.setPaintProperty('live-airspace-line', 'line-width', airWidth);
       map.setPaintProperty('live-airspace-line', 'line-opacity', airOpacity);
     } else {
       map.addSource('live-airspace', { type: 'geojson', data: airData });
       map.addLayer({
+        id: 'live-airspace-fill',
+        type: 'fill',
+        source: 'live-airspace',
+        paint: {
+          'fill-color': airLineColor,
+          'fill-opacity': airFillOpacity,
+        },
+      });
+      map.addLayer({
         id: 'live-airspace-line',
         type: 'line',
         source: 'live-airspace',
         paint: {
-          'line-color': airColor,
+          'line-color': airLineColor,
           'line-width': airWidth,
           'line-opacity': airOpacity,
         },
@@ -1836,8 +1996,27 @@ export const FlightMap = memo(function FlightMap({
                 />
               </div>
               {feedBannerExpanded && (
-                <div className="mt-1 pt-1 border-t border-white/20 text-[10px] opacity-95 leading-snug text-center whitespace-normal">
-                  {feedStatusNote}
+                <div className="mt-1 pt-1 border-t border-white/20 text-[10px] opacity-95 leading-snug text-center whitespace-normal space-y-1.5">
+                  <div>{feedStatusNote}</div>
+                  {!isOffline && onRetryLiveFeeds && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onRetryLiveFeeds();
+                      }}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.stopPropagation();
+                          onRetryLiveFeeds();
+                        }
+                      }}
+                      className="inline-block px-2.5 py-0.5 rounded-full bg-[var(--runway-yellow)] text-[#111317] font-bold text-[9.5px] uppercase tracking-wider"
+                    >
+                      Retry Live Feeds
+                    </span>
+                  )}
                 </div>
               )}
             </button>
@@ -2319,6 +2498,22 @@ export const FlightMap = memo(function FlightMap({
         >
           <Layers className="w-3.5 h-3.5" />
           {satelliteMap ? 'SATELLITE' : 'CHART'}
+        </button>
+
+        <button
+          onClick={() => {
+            if (satelliteMap) onToggleSatelliteMap();
+            setSectionalMap((v) => !v);
+          }}
+          title="Overlay Official FAA VFR Sectional Chart tiles (best at zoom 8–14)"
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border-2 border-[var(--border-bezel)] font-display text-[10px] sm:text-[11px] font-bold uppercase shadow-md cursor-pointer backdrop-blur-sm ${
+            sectionalMap
+              ? 'bg-[#0e5a6d] text-white'
+              : 'bg-[var(--bg-panel)]/92 text-[var(--text-primary)]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          {sectionalMap ? 'FAA VFR ON' : 'FAA VFR'}
         </button>
 
         {!isFollowing && (

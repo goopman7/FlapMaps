@@ -22,7 +22,7 @@ import {
   type FuelCalibrationStore,
   type WeatherConditions,
 } from '../lib/flightPhysics';
-import { formatMagneticVariation, type FeedVerificationStatus } from '../lib/liveFeeds';
+import { formatMagneticVariation, type FeedVerificationStatus, type LiveMetarStation } from '../lib/liveFeeds';
 
 interface PreflightModalProps {
   profile: AircraftProfile;
@@ -35,6 +35,8 @@ interface PreflightModalProps {
   pitStopCount: number;
   feedStatus: FeedVerificationStatus;
   weatherSourceLabel: string;
+  nearestMetar: LiveMetarStation | null;
+  gpsAccuracyFt: number | null;
   activeTfrHits: string[];
   isHeadwindExcessive: boolean;
   windCorrectedGsMph: number;
@@ -57,6 +59,8 @@ export function PreflightModal({
   pitStopCount,
   feedStatus,
   weatherSourceLabel,
+  nearestMetar,
+  gpsAccuracyFt,
   activeTfrHits,
   isHeadwindExcessive,
   windCorrectedGsMph,
@@ -267,11 +271,83 @@ export function PreflightModal({
         )}
 
         <div className="text-[11px] font-mono opacity-80 flex flex-wrap items-center justify-between gap-2">
-          <span>Weather/Terrain: {weatherSourceLabel}</span>
+          <span>
+            Weather/Terrain: {weatherSourceLabel}
+            {gpsAccuracyFt !== null && (
+              <span className={gpsAccuracyFt > 150 ? ' text-[var(--aviation-red)] font-bold' : ''}>
+                {' '}· GPS ±{gpsAccuracyFt} FT
+              </span>
+            )}
+          </span>
           <span>
             Ground Elev: {weather.fieldElevationFt} FT · Est GS: {windCorrectedGsMph} MPH
           </span>
         </div>
+
+        {nearestMetar && (
+          <div className="bg-[var(--bg-chassis)] border-2 border-[var(--border-bezel)] rounded-xl p-2.5 text-[11px] font-mono space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] text-white ${
+                    nearestMetar.flightCategory === 'VFR'
+                      ? 'bg-[#16a34a]'
+                      : nearestMetar.flightCategory === 'MVFR'
+                        ? 'bg-[#2563eb]'
+                        : nearestMetar.flightCategory === 'IFR'
+                          ? 'bg-[#dc2626]'
+                          : nearestMetar.flightCategory === 'LIFR'
+                            ? 'bg-[#a21caf]'
+                            : 'bg-[#475569]'
+                  }`}
+                >
+                  {nearestMetar.flightCategory}
+                </span>
+                <span className="font-display font-bold uppercase text-[11px]">
+                  OFFICIAL METAR · {nearestMetar.icaoId} ({nearestMetar.distanceMi} MI)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextSpd = nearestMetar.windSpeedKts ?? weather.windSpeedKts;
+                  const nextDir = nearestMetar.windDirDeg ?? weather.windDirectionDeg;
+                  const nextTemp = nearestMetar.tempC ?? weather.tempC;
+                  const nextDew = nearestMetar.dewpointC ?? weather.dewpointC;
+                  const nextVis = nearestMetar.visibilitySm ?? weather.visibilitySm;
+                  setWindSpdStr(String(nextSpd));
+                  setWindDirStr(String(nextDir));
+                  setTempStr(String(nextTemp));
+                  onUpdateWeather({
+                    ...weather,
+                    windSpeedKts: nextSpd,
+                    windGustKts: Math.max(nextSpd, nearestMetar.windGustKts ?? nextSpd),
+                    windDirectionDeg: nextDir,
+                    tempC: nextTemp,
+                    dewpointC: nextDew,
+                    visibilitySm: nextVis,
+                  });
+                }}
+                className="px-2 py-0.5 rounded border border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white text-[9.5px] font-bold uppercase cursor-pointer hover:brightness-110"
+              >
+                Apply METAR Wx
+              </button>
+            </div>
+            <div className="p-1.5 rounded bg-black/15 text-[10.5px] break-words select-all">
+              {nearestMetar.rawOb}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] opacity-85">
+              {nearestMetar.altimeterInHg !== null && (
+                <span>ALT {nearestMetar.altimeterInHg.toFixed(2)} inHg</span>
+              )}
+              <span>
+                CEIL {nearestMetar.ceilingFtAgl !== null ? `${nearestMetar.ceilingFtAgl} FT AGL` : 'CLEAR/UNL'}
+              </span>
+              {nearestMetar.visibilitySm !== null && <span>VIS {nearestMetar.visibilitySm} SM</span>}
+              <span>Source: NOAA AviationWeather.gov</span>
+            </div>
+          </div>
+        )}
 
         {(typeof weather.wind80mKts === 'number' || typeof weather.wind120mKts === 'number') && (
           <div className="bg-[var(--bg-chassis)] border border-[var(--border-bezel)] rounded-xl p-2.5 text-[11px] font-mono space-y-1.5">

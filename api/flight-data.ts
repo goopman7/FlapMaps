@@ -1,4 +1,4 @@
-// FlapMaps — Vercel Serverless Aviation Data Proxy (api/flight-data.ts) [v18.2]
+// FlapMaps — Vercel Serverless Aviation Data Proxy (api/flight-data.ts) [v19.0]
 // Proxies and edge-caches public-domain FAA & NOAA feeds: airspace | tfr | metar | nws
 
 interface ApiRequest {
@@ -13,7 +13,7 @@ interface ApiResponse {
   end: () => void;
 }
 
-const PROXY_VERSION = 'v18.2';
+const PROXY_VERSION = 'v19.0';
 const USER_AGENT = 'FlapMaps-VFR/1.0 (https://flapmaps.vercel.app)';
 
 function getParam(
@@ -160,24 +160,89 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         f: 'geojson',
       });
 
-      const url = `https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/Class_Airspace/FeatureServer/0/query?${params.toString()}`;
-      const upstream = await fetchWithTimeout(url, 8000);
+      const classUrl = `https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/Class_Airspace/FeatureServer/0/query?${params.toString()}`;
+      const suaParams = new URLSearchParams({
+        where: '1=1',
+        geometry: `${minLon},${minLat},${maxLon},${maxLat}`,
+        geometryType: 'esriGeometryEnvelope',
+        inSR: '4326',
+        spatialRel: 'esriSpatialRelIntersects',
+        outFields: 'NAME,TYPE_CODE,CLASS,LOWER_VAL,LOWER_UOM,LOWER_CODE,UPPER_VAL,UPPER_UOM,UPPER_CODE',
+        outSR: '4326',
+        f: 'geojson',
+      });
+      const suaUrl = `https://services6.arcgis.com/ssFJjBXIUyZDrSYZ/arcgis/rest/services/Special_Use_Airspace/FeatureServer/0/query?${suaParams.toString()}`;
 
-      if (!upstream.ok) {
+      const [classRes, suaRes] = await Promise.allSettled([
+        fetchWithTimeout(classUrl, 8000),
+        fetchWithTimeout(suaUrl, 8000),
+      ]);
+
+      let mergedFeatures: Array<{ type: string; geometry: unknown; properties: Record<string, unknown> }> = [];
+      let classOk = false;
+      let suaOk = false;
+      let lastErrStatus = 502;
+
+      if (classRes.status === 'fulfilled') {
+        lastErrStatus = classRes.value.status;
+        if (classRes.value.ok) {
+          const classJson = (await classRes.value.json()) as {
+            features?: Array<{ geometry?: unknown; properties?: Record<string, unknown> }>;
+          };
+          if (Array.isArray(classJson?.features)) {
+            classOk = true;
+            for (const f of classJson.features) {
+              if (!f?.geometry) continue;
+              const props = f.properties ?? {};
+              if (String(props.CLASS ?? '').toUpperCase() === 'A') continue;
+              mergedFeatures.push({
+                type: 'Feature',
+                geometry: f.geometry,
+                properties: { ...props, SOURCE_LAYER: 'CLASS' },
+              });
+            }
+          }
+        }
+      }
+
+      if (suaRes.status === 'fulfilled' && suaRes.value.ok) {
+        try {
+          const suaJson = (await suaRes.value.json()) as {
+            features?: Array<{ geometry?: unknown; properties?: Record<string, unknown> }>;
+          };
+          if (Array.isArray(suaJson?.features)) {
+            suaOk = true;
+            for (const f of suaJson.features) {
+              if (!f?.geometry) continue;
+              const props = f.properties ?? {};
+              mergedFeatures.push({
+                type: 'Feature',
+                geometry: f.geometry,
+                properties: { ...props, SOURCE_LAYER: 'SUA' },
+              });
+            }
+          }
+        } catch {
+          // SUA parse optional if Class Airspace succeeded
+        }
+      }
+
+      if (!classOk && !suaOk) {
         return res.status(502).json({
-          error: `Airspace feed error: ${upstream.status}`,
+          error: `Airspace feed error: ${lastErrStatus}`,
           proxyVersion: PROXY_VERSION,
           fetchedAt,
         });
       }
 
-      const data = await upstream.json();
       res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
       return res.status(200).json({
         proxyVersion: PROXY_VERSION,
-        source: 'FAA ADDS (Public Domain)',
+        source: suaOk
+          ? 'FAA AIS Class Airspace + Special Use Airspace (Public Domain)'
+          : 'FAA AIS Class Airspace (Public Domain)',
         fetchedAt,
-        data,
+        data: { type: 'FeatureCollection', features: mergedFeatures },
       });
     }
 
@@ -223,7 +288,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
       for (const src of tfrSources) {
         try {
-          const upstream = await fetchWithTimeout(src.url, 6500);
+          const upstream = await fetchWithTimeout(src.url, src.url.includes('tfr.faa.gov') ? 3200 : 5000);
           attempts.push({ source: src.name, status: upstream.status });
           if (!upstream.ok) continue;
 

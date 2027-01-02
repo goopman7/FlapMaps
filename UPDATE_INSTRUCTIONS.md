@@ -1,3 +1,26 @@
+# FlapMaps v19 — Official FAA VFR Sectional Charts, Special Use Airspace (SUA) & Live NOAA METARs
+
+## What's New in v19
+1. **Official FAA VFR Sectional Chart Layer (`src/components/FlightMap.tsx`):**
+   - Added a 1-tap **FAA VFR** chart button beneath **CHART / SATELLITE** streaming official public-domain FAA AIS VFR Sectional Chart tiles (`VFR_Sectional/MapServer`, `minzoom: 8`, `maxzoom: 12` with crisp over-zoom) directly underneath all live airspace, TFR, route, and glide-ring layers.
+2. **Official FAA Special Use Airspace (SUA) + Interactive Airspace Popups (`api/flight-data.ts` `v19.0`, `src/lib/liveFeeds.ts`, `src/components/FlightMap.tsx`):**
+   - Upgraded `api/flight-data.ts` to query both FAA `Class_Airspace` (Class B/C/D/E) and FAA `Special_Use_Airspace` (Restricted `R`, Prohibited `P`, MOA, Warning `W`, Alert `A`) concurrently.
+   - Added distinct SUA color coding (crimson Prohibited/Restricted, amber MOA) and made every live FAA Class Airspace and SUA polygon clickable to inspect official Floor, Ceiling, Name, and 14 CFR Part 103 (§ 103.17 / § 103.19) rules.
+3. **Official Live NOAA AviationWeather.gov METARs & GPS Accuracy (`src/lib/liveFeeds.ts`, `src/App.tsx`, `src/components/PreflightModal.tsx`):**
+   - Fetches the nearest official METAR station via `/api/flight-data?type=metar` with flight category badge (`VFR`/`MVFR`/`IFR`/`LIFR`), raw METAR text, altimeter (`inHg`), ceiling (`FT AGL`), visibility, and a 1-tap **Apply METAR Wx** sync button.
+   - Captures live GPS horizontal accuracy (`±XX FT`) in Preflight so pilots spot degraded phone GPS reception early.
+
+---
+
+# FlapMaps v18.2 — Live FAA Airspace & TFR Verification Fix
+
+## What Was Fixed
+1. **Eliminated Startup Race Condition (`src/App.tsx`):** Fixed a React StrictMode / GPS lock cleanup race where `fetchLiveAirspaceAndTfrs` was cancelled on minor position updates and locked out for 3 minutes, leaving the yellow `TFR UNVERIFIED` pill stuck on and live airspace empty. Added automatic 22s retry when unverified, viewport-based airspace refresh when panning >= 45 mi across the US, and a manual **Retry Live Feeds** button inside the banner.
+2. **Client Timeout & Direct FAA Airspace Fallback (`src/lib/liveFeeds.ts`, `api/flight-data.ts`):** Raised client proxy timeout from 5.5s to 12s, cut upstream GeoServer timeout in `api/flight-data.ts` (`v18.3`) to 3.2s so fast mirrors respond quickly, fixed `airspaceOk` for valid empty rural Class G sectors, filtered out Class A (18,000ft+ MSL) clutter, and added a direct CORS fallback to FAA ArcGIS `Class_Airspace` if the proxy hiccups.
+3. **Class-Colored Live FAA Airspace Layer (`src/components/FlightMap.tsx`):** Live FAA Class B (blue), Class C (magenta), Class D (cyan/teal), and Class E (violet) polygons now render with subtle tinted fills and crisp borders automatically on the map.
+
+---
+
 # FlapMaps v18 — Pilot Reliability, Flying-Altitude Winds, GPX Export & Social Cards
 
 ## What's New in v18
