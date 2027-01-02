@@ -53,8 +53,7 @@ export function exportRouteToGpx(params: {
       ([lat, lon], idx) =>
         `    <rtept lat="${lat.toFixed(5)}" lon="${lon.toFixed(5)}"><name>WP${idx + 1}</name></rtept>`
     )
-    .join('
-');
+    .join('\n');
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="FlapMaps VFR Companion" xmlns="http://www.topografix.com/GPX/1/1">
@@ -63,8 +62,7 @@ export function exportRouteToGpx(params: {
     <desc>Supplemental VFR planning route exported from FlapMaps. Verify FAA charts, TFRs, and NOTAMs prior to flight.</desc>
     <time>${nowIso}</time>
   </metadata>
-${wptsXml.join('
-')}
+${wptsXml.join('\n')}
   <rte>
     <name>${escXml(routeName)}</name>
 ${rteptsXml}
@@ -72,7 +70,11 @@ ${rteptsXml}
 </gpx>
 `;
 
-  const slug = params.destinationLabel.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 28) || 'route';
+  const slug =
+    params.destinationLabel
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 28) || 'route';
   triggerGpxDownload(xml, `flapmaps-${slug.toLowerCase()}.gpx`);
 }
 
@@ -83,8 +85,7 @@ export function exportLogbookSummaryToGpx(entries: FlightLogEntry[]): void {
       (e, idx) =>
         `  <!-- Flight ${idx + 1}: ${escXml(e.dateIso.slice(0, 10))} | ${escXml(e.aircraftName)} | ${escXml(e.departureCode)} -> ${escXml(e.arrivalCode)} | ${e.distanceMiles} mi | ${e.durationMinutes} min | ${e.fuelUsedGal} gal -->`
     )
-    .join('
-');
+    .join('\n');
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="FlapMaps Flight Logbook" xmlns="http://www.topografix.com/GPX/1/1">
