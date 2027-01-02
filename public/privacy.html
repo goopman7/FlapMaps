@@ -31,31 +31,35 @@
 <body>
   <div class="card">
     <h1>FlapMaps Privacy Policy</h1>
-    <p class="meta">Version: v2.1-2026-12 &middot; Effective Date: December 31, 2026</p>
+    <p class="meta">Version: v2.2-2027-01 &middot; Effective Date: January 2, 2027 &middot; App: FlapMaps (app.vercel.flapmaps.twa)</p>
 
-    <h2>1. Location Data (Precise &amp; Approximate — Foreground Only)</h2>
+    <h2>1. Location Data (Precise &amp; Approximate — Foreground Only, Minimum Scope)</h2>
     <p>
-      FlapMaps only requests location access after you accept our Terms and enable GPS tracking. When enabled while the app is open in the
-      foreground, FlapMaps uses <strong>precise GPS location</strong> to display your aircraft position, groundspeed, AGL altitude, Engine-Out
-      Glide Ring, airspace/TFR proximity alerts, sunrise/sunset countdown, and nearby landing spots. If you deny GPS or grant only
-      <strong>approximate location</strong>, FlapMaps continues to work in planning and local Test Flight simulation modes. FlapMaps does
-      <strong>not</strong> track your location in the background when closed and does <strong>not</strong> sell your personal or location data.
+      FlapMaps requests location access only after you accept our Terms and enable live GPS tracking while the app is open in the foreground.
+      When enabled, <strong>precise foreground GPS location</strong> is used strictly for core VFR flight situational awareness: plotting aircraft
+      position, groundspeed, AGL altitude, Engine-Out Glide Ring, airspace/TFR proximity alerts, sunrise/sunset countdown, and nearby landing spots.
+      If you deny location access or grant only <strong>approximate location</strong>, FlapMaps remains usable for route planning, airport search,
+      and local Test Flight simulation. FlapMaps does <strong>not</strong> collect location in the background when closed, does <strong>not</strong>
+      sell personal or location data, and does <strong>not</strong> use location for advertising.
     </p>
 
     <h2>2. Data Stored Locally on Your Device</h2>
     <p>
-      Aircraft Hangar specs, multi-flight fuel calibration multipliers, cockpit preferences, hidden Pilot Pins, Terms acceptance timestamps,
-      and offline cached route corridors are stored locally on your device (<code>localStorage</code>) so they remain available aloft without
-      cellular service.
+      Your aircraft fleet and Hangar profiles, personal saved LZs, flight logbook entries, multi-flight fuel calibration multipliers, cockpit
+      preferences, hidden Pilot Pins, Terms acceptance timestamps, and offline cached route corridors are stored locally on your device
+      (<code>localStorage</code>) so they remain available aloft without cellular service.
     </p>
 
     <h2>3. Data Sent to Cloud &amp; Third-Party Services</h2>
     <ul>
-      <li><strong>Supabase (Cloud Database):</strong> Receives only records you submit—temporary community Pilot Pins (auto-expiring after
-        6 hours), pin moderation reports, bug/data error reports, and pseudonymous device Terms acceptance timestamps.</li>
-      <li><strong>Map, Weather, Terrain &amp; Airspace Feeds:</strong> Your active map coordinates are sent to basemap providers (CARTO /
-        OpenFreeMap), live weather &amp; terrain elevation APIs (Open-Meteo), public airfield discovery (OpenStreetMap Overpass), and aviation
-        data proxies solely to render your map and flight conditions.</li>
+      <li><strong>Supabase (Cloud Database):</strong> Receives only records you intentionally submit—temporary community Pilot Pins (auto-expiring
+        after 6 hours), pin moderation reports, bug/data error reports, and pseudonymous device Terms acceptance timestamps. All transfers use HTTPS/TLS.</li>
+      <li><strong>FAA Public Airports &amp; Airspace Services (FAA ArcGIS / OpenStreetMap Overpass):</strong> Receives your map viewport bounding box
+        or searched destination area solely to load public-use airports and airstrips.</li>
+      <li><strong>Destination Search Geocoders (Komoot Photon &amp; OpenStreetMap Nominatim):</strong> Receives only the address, town, or landmark
+        text you explicitly submit in the search box (plus approximate viewport bias coordinates) to locate coordinates and snap to the nearest airport/LZ.</li>
+      <li><strong>Map Tiles, Satellite, Weather &amp; Terrain:</strong> Map viewport coordinates are sent to basemap providers (CARTO, OpenFreeMap,
+        and Esri World Imagery when Satellite view is enabled) and Open-Meteo (for live wind, weather, and terrain elevation).</li>
     </ul>
 
     <h2>4. Data Retention &amp; Deletion (In-App &amp; Web)</h2>
@@ -65,9 +69,15 @@
       <a href="/delete-account.html">Account &amp; Data Deletion page</a>. Community Pilot Pins automatically expire after 6 hours.
     </p>
 
-    <h2>5. Children's Privacy</h2>
+    <h2>5. Children's Privacy (COPPA)</h2>
     <p>
       FlapMaps is intended for pilots and aviation enthusiasts aged 13 and older and does not knowingly collect personal data from children under 13.
+      Birth-year age checks during onboarding are evaluated solely in memory and are never transmitted or stored.
+    </p>
+
+    <h2>6. Contact</h2>
+    <p>
+      For privacy, data deletion, or DMCA inquiries, contact the developer support email listed on the <strong>FlapMaps</strong> Google Play Store listing.
     </p>
 
     <p style="margin-top: 24px;">

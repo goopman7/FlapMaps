@@ -2006,7 +2006,7 @@ export const FlightMap = memo(function FlightMap({
               </form>
 
               <div className="px-2 py-1 rounded-lg bg-[var(--bg-chassis)] border border-[var(--border-bezel)]/40 text-[10px] font-mono opacity-85">
-                Snaps any address or GPS query to nearest compatible LZ ({aircraft.name.split('(')[0].trim()}).
+                Snaps query to nearest mapped LZ ({aircraft.name.split('(')[0].trim()}) — verify FAA Chart Supplement, NOTAMs & permission.
               </div>
 
               {searchedTarget && (

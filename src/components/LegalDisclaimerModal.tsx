@@ -6,8 +6,27 @@ interface LegalDisclaimerModalProps {
   onAccept: (version: string) => void;
 }
 
+const CURRENT_YEAR = new Date().getFullYear();
+const BIRTH_YEARS = Array.from({ length: 100 }, (_, i) => CURRENT_YEAR - i);
+
 export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
   const [agreed, setAgreed] = useState(false);
+  const [birthYear, setBirthYear] = useState('');
+  const [ageError, setAgeError] = useState<string | null>(null);
+
+  const handleContinue = () => {
+    const yr = parseInt(birthYear, 10);
+    if (!yr || yr < 1900 || yr > CURRENT_YEAR) {
+      setAgeError('Select your year of birth to continue.');
+      return;
+    }
+    if (CURRENT_YEAR - yr < 13) {
+      setAgeError('FlapMaps requires users to meet the minimum age requirement (13+).');
+      return;
+    }
+    setAgeError(null);
+    onAccept(CURRENT_TERMS_VERSION);
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
@@ -24,7 +43,7 @@ export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
           </span>
         </div>
 
-        <div className="space-y-2.5 text-xs leading-relaxed bg-[var(--bg-chassis)] p-3 rounded-xl border border-[var(--border-bezel)] max-h-60 overflow-y-auto">
+        <div className="space-y-2.5 text-xs leading-relaxed bg-[var(--bg-chassis)] p-3 rounded-xl border border-[var(--border-bezel)] max-h-56 overflow-y-auto">
           <p>
             <strong>1. Supplemental VFR Aid Only (Not FAA-Certified):</strong> FlapMaps is a
             situational awareness assistant and is <strong>NOT</strong> an FAA-certified primary
@@ -33,27 +52,29 @@ export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
             override FlapMaps.
           </p>
           <p>
-            <strong>2. Never Treat Empty / Offline Feeds as &ldquo;All Clear&rdquo;:</strong> Under
-            14 CFR &sect; 91.103 and Part 103, you remain solely responsible as Pilot-in-Command
-            for verifying airspace, TFRs, runway legality, and weather before every flight.
+            <strong>2. Pilot-in-Command &amp; Part 103 Responsibility:</strong> Under 14 CFR &sect;
+            91.3, &sect; 91.103, &sect; 91.151, and 14 CFR Part 103, you remain solely responsible
+            for verifying airspace, TFRs, runway legality, fuel reserves, and weather before every
+            flight. Never treat empty or offline feeds as &ldquo;all clear.&rdquo;
           </p>
           <p>
-            <strong>3. Phone GPS, Battery, Overheating &amp; Radio Limits:</strong> Mobile GPS
-            altitude and speed can drift, devices can overheat or shut down in cockpit sunlight,
-            and web browsers <strong>cannot</strong> transmit on VHF Guard (121.5 MHz) or trigger a
-            real SAR/ELT beacon.
+            <strong>3. Destination Search Snap &amp; Third-Party Airfields:</strong> Automated
+            nearest-airport/LZ search snapping, FAA/OSM airfield lookups, and community Pilot Pins
+            are unverified. Never assume any mapped strip is open, public, free, or obstacle-free—
+            verify the FAA Chart Supplement, NOTAMs, and landowner permission before landing.
           </p>
           <p>
-            <strong>4. Crowdsourced Pins &amp; Third-Party Airfields:</strong> Community Pilot Pins
-            and OpenStreetMap-discovered airfields are unverified. Never assume any strip is public,
-            free, or obstacle-free—verify the FAA Chart Supplement and landowner permission before
-            landing.
+            <strong>4. Fuel Learning, Glide Rings &amp; Device Limits:</strong> Learned GPH burn
+            rates, fuel range circles, and glide rings are estimates only. Phone GPS can drift or
+            overheat, and browsers <strong>cannot</strong> transmit on VHF Guard (121.5 MHz) or
+            trigger a SAR/ELT beacon.
           </p>
           <p>
-            <strong>5. As-Is / No Warranty, Liability Cap &amp; Arbitration:</strong> FlapMaps is
-            provided <strong>&ldquo;AS IS&rdquo;</strong> without warranty of any kind. By
-            continuing, you agree to the Limitation of Liability, Indemnification, and Binding
-            Individual Arbitration / Class-Action Waiver in our full Terms of Service.
+            <strong>5. Assumption of Risk, As-Is &amp; Arbitration:</strong> Aviation involves
+            inherent risk of injury or death. FlapMaps is provided <strong>&ldquo;AS IS&rdquo;</strong>{' '}
+            without warranty. By continuing, you agree to the Limitation of Liability,
+            Indemnification, and Binding Individual Arbitration / Class-Action Waiver in our full
+            Terms of Service.
           </p>
         </div>
 
@@ -78,6 +99,32 @@ export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
           </a>
         </div>
 
+        <div className="space-y-1">
+          <label className="block text-[11px] font-mono opacity-85">
+            Year of Birth (local age check only — not stored or transmitted)
+          </label>
+          <select
+            value={birthYear}
+            onChange={(e) => {
+              setBirthYear(e.target.value);
+              setAgeError(null);
+            }}
+            className="w-full px-2.5 py-2 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] text-xs font-mono focus:outline-none"
+          >
+            <option value="">Select year of birth...</option>
+            {BIRTH_YEARS.map((yr) => (
+              <option key={yr} value={String(yr)}>
+                {yr}
+              </option>
+            ))}
+          </select>
+          {ageError && (
+            <div className="text-[11px] font-mono text-[var(--aviation-red)] font-bold">
+              {ageError}
+            </div>
+          )}
+        </div>
+
         <label className="flex items-start gap-2.5 p-2.5 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--bg-chassis)] text-xs cursor-pointer">
           <input
             type="checkbox"
@@ -94,8 +141,8 @@ export function LegalDisclaimerModal({ onAccept }: LegalDisclaimerModalProps) {
 
         <button
           type="button"
-          disabled={!agreed}
-          onClick={() => onAccept(CURRENT_TERMS_VERSION)}
+          disabled={!agreed || !birthYear}
+          onClick={handleContinue}
           className="w-full py-2.5 rounded-xl border-2 border-[var(--border-bezel)] bg-[var(--tower-teal)] text-white font-display text-sm font-bold uppercase tracking-widest cursor-pointer hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed"
         >
           I AGREE — ENTER COCKPIT

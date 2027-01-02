@@ -1,3 +1,16 @@
+# FlapMaps v17 — Legal Hardening & Google Play 2027 Compliance
+
+## What's New in v17
+1. **Updated Terms of Service (`public/terms.html` — `v2.2-2027-01`) & Onboarding Gate (`src/components/LegalDisclaimerModal.tsx`):**
+   - Explicitly covers Universal Destination Search / Nearest-LZ Auto-Snap (automated geometric lookup only; does not verify runway status, NOTAMs, obstacles, or landowner permission) and Self-Learning Fuel / Glide Ring approximations (never replaces physical fuel checks or 14 CFR § 91.151 reserves).
+   - Reinforces 14 CFR § 91.3, § 91.103, and Part 103 PIC responsibility, Assumption of Risk, "AS IS" No Warranty, Limitation of Liability, Indemnification, Binding Arbitration, and DMCA copyright notice.
+   - Bumped `CURRENT_TERMS_VERSION` in `src/lib/offlineCache.ts` to `'v2.2-2027-01'` and added a neutral local-only birth-year confirmation (`13+`, never stored or transmitted).
+2. **Updated Privacy Policy (`public/privacy.html`) & Deletion Page (`public/delete-account.html`):**
+   - Explicitly discloses every active third-party API (FAA ArcGIS, Komoot Photon, OpenStreetMap Nominatim & Overpass, Open-Meteo, CARTO, OpenFreeMap, Esri Satellite, Supabase) and Foreground-Only Precise/Approximate Location scoping aligned with Google Play's January 2027 Location Permission rules.
+3. **Cache Bump:** Updated `public/sw.js` to `flapmaps-shell-v17`.
+
+---
+
 # FlapMaps v16 — Custom Aviation Icons, Backlit Instrument Night Mode & Performance Optimization
 
 ## What's New in v16

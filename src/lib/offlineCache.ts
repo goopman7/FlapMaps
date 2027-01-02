@@ -27,7 +27,7 @@ export interface TermsAcceptanceRecord {
   deviceId: string;
 }
 
-export const CURRENT_TERMS_VERSION = 'v2.1-2026-12';
+export const CURRENT_TERMS_VERSION = 'v2.2-2027-01';
 
 export function getOrCreateDeviceId(): string {
   if (typeof window === 'undefined') return 'server';
